@@ -1,0 +1,25 @@
+name: Feature or benchmark axis request
+description: Propose a new evaluation axis, fair baseline, adapter format, or statistical metric
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What failure mode or gap should this measure?
+      description: Describe the real-world personal-KB RAG failure mode or benchmark capability you want to add.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: How can this be verified deterministically (preferring $0 on-disk checks) and fairly across systems?
+    validations:
+      required: true
+
+  - type: textarea
+    id: trade_offs
+    attributes:
+      label: Cost, fairness, and contamination considerations
+      description: Estimated API token cost impact and how we prevent benchmark gaming or dataset leakage.

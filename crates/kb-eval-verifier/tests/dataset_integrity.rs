@@ -1,0 +1,79 @@
+use std::fs;
+use std::path::PathBuf;
+
+use kb_eval_verifier::{EvalCase, MutationCase, MutationKind, load_vault_document};
+
+#[test]
+fn personal_kb_v1_dataset_and_binaries_verify_cleanly() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let ds_dir = repo_root.join("datasets/personal_kb_v1");
+    let vault_dir = ds_dir.join("vault");
+
+    // 1. Verify PDF & DOCX fixtures parse cleanly (and scanned_appendix_v1.pdf fails closed).
+    let contract = load_vault_document(&vault_dir, "docs/helios_enterprise_contract_2026.pdf").unwrap();
+    assert!(contract.extractable);
+    assert!(contract.full_text().contains("HEC-2026-R4"));
+    assert!(contract.full_text().contains("Delaware"));
+
+    let audit = load_vault_document(&vault_dir, "docs/compliance_audit_summary.pdf").unwrap();
+    assert!(audit.extractable);
+    assert!(audit.full_text().contains("$42,500 USD"));
+
+    let bom = load_vault_document(&vault_dir, "docs/hardware_bom_2026.pdf").unwrap();
+    assert!(bom.extractable);
+    assert!(bom.full_text().contains("$14,400"));
+
+    let scanned = load_vault_document(&vault_dir, "docs/scanned_appendix_v1.pdf").unwrap();
+    assert!(!scanned.extractable, "scanned image-only PDF must fail closed");
+
+    let sla_docx = load_vault_document(&vault_dir, "docs/vendor_sla_appendix.docx").unwrap();
+    assert!(sla_docx.extractable);
+    assert!(sla_docx.full_text().contains("30% of monthly fee"));
+
+    let partner_docx = load_vault_document(&vault_dir, "docs/bilingual_partner_memo.docx").unwrap();
+    assert!(partner_docx.extractable);
+    assert!(partner_docx.full_text().contains("樱花云系统"));
+
+    // 2. Verify all 70 cases deserialize and all gold_source_paths exist.
+    let cases_raw = fs::read_to_string(ds_dir.join("cases.jsonl")).unwrap();
+    let cases: Vec<EvalCase> = cases_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(cases.len(), 70);
+    assert_eq!(cases.iter().filter(|c| !c.answerable).count(), 18);
+    assert_eq!(cases.iter().filter(|c| c.reliability_slice).count(), 24);
+    for c in &cases {
+        for p in &c.gold_source_paths {
+            let doc = load_vault_document(&vault_dir, p).unwrap();
+            assert!(doc.extractable, "gold source {p} must be extractable");
+        }
+    }
+
+    // 3. Verify all 8 mutation cases deserialize and reference valid targets/replacements.
+    let mut_raw = fs::read_to_string(ds_dir.join("mutation_cases.jsonl")).unwrap();
+    let muts: Vec<MutationCase> = mut_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(muts.len(), 8);
+    for m in &muts {
+        if m.kind != MutationKind::MarkdownCreate {
+            assert!(
+                vault_dir.join(&m.target_path).exists(),
+                "mutation target missing: {}",
+                m.target_path
+            );
+        }
+        if let Some(bin_src) = &m.mutation_binary_source {
+            assert!(ds_dir.join(bin_src).exists(), "mutation binary missing: {bin_src}");
+        }
+    }
+}

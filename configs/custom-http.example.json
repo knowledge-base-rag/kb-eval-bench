@@ -1,0 +1,14 @@
+{
+  "name": "my-custom-rag",
+  "protocol": "http_rest",
+  "endpoint_url": "http://127.0.0.1:8080/ask",
+  "cost_model": "deepseek-chat",
+  "headers": {
+    "Authorization": "Bearer ${MY_RAG_API_KEY}"
+  },
+  "extra_body": {},
+  "query_field": "query",
+  "timeout_secs": 90,
+  "persisted_server_bytes": 0,
+  "architecture_note": "Custom HTTP RAG endpoint returning { status, answer_markdown, citations: [{ path, start_line, end_line, quote }] }"
+}

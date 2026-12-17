@@ -1,0 +1,16 @@
+{
+  "name": "kb-rag",
+  "protocol": "http_rest",
+  "endpoint_url": "${KB_RAG_BENCH_ENDPOINT}",
+  "cost_model": "deepseek-chat",
+  "headers": {
+    "Authorization": "Bearer ${KB_RAG_BENCH_TOKEN}"
+  },
+  "extra_body": {
+    "strict_verify": false
+  },
+  "query_field": "query",
+  "timeout_secs": 120,
+  "persisted_server_bytes": 0,
+  "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, 0 B customer notes persisted on server)"
+}

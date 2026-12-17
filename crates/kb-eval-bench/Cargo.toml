@@ -1,0 +1,28 @@
+[package]
+name = "kb-eval-bench"
+description = "Open-source black-box citation-verification & personal-KB RAG benchmark CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "kb-eval-bench"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+clap.workspace = true
+hex.workspace = true
+kb-eval-verifier = { version = "0.1.0", path = "../kb-eval-verifier" }
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
+zip.workspace = true

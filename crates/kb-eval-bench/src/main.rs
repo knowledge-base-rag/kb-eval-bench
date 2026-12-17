@@ -1,0 +1,785 @@
+mod adapter;
+mod baselines;
+mod bm25;
+mod chunker;
+mod demo;
+mod embeddings;
+mod fetch_scale;
+mod judge;
+mod llm;
+mod mutation;
+mod report;
+
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+use kb_eval_verifier::{EvalCase, MutationCase, TraceRecord, verify_case};
+
+use crate::adapter::{AdapterConfig, BlackBoxAdapter};
+use crate::baselines::{build_long_context_corpus, run_bm25_fixed, run_hybrid_open, run_long_context};
+use crate::bm25::Bm25Index;
+use crate::chunker::{chunk_fixed_window, chunk_heading_aware, load_vault_documents};
+use crate::embeddings::{EmbeddingClient, EmbeddingConfig, HybridIndex};
+use crate::judge::{JudgeBackend, judge_trace_record};
+use crate::llm::{BudgetGuard, LlmClient, LlmConfig};
+use crate::mutation::{measure_incremental_update_ms, run_mutation_track_adapter, run_mutation_track_baseline};
+use crate::report::{SystemMeta, compute_benchmark_summary, load_jsonl, render_results_markdown};
+
+#[derive(Parser)]
+#[command(
+    name = "kb-eval-bench",
+    version,
+    about = "Open-source black-box citation-verification & personal-KB RAG benchmark"
+)]
+struct Cli {
+    /// Run a $0, zero-API-key, <1s smoke test of the deterministic citation verifier & statistics engine.
+    #[arg(long)]
+    offline_demo: bool,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run benchmark cases against open baselines and/or a black-box HTTP/MCP adapter.
+    Run {
+        /// Dataset directory containing `vault/` and `cases.jsonl`.
+        #[arg(long, default_value = "datasets/personal_kb_v1")]
+        dataset_dir: PathBuf,
+
+        /// Output directory for `traces/*.jsonl` and `pareto_meta.json`.
+        #[arg(long, default_value = "results")]
+        out_dir: PathBuf,
+
+        /// Comma-separated list of built-in systems (`bm25-fixed,hybrid-open,long-context`).
+        #[arg(long, default_value = "bm25-fixed,hybrid-open,long-context")]
+        systems: String,
+
+        /// Optional JSON adapter config for a black-box HTTP REST or MCP endpoint (repeatable).
+        #[arg(long)]
+        adapter: Vec<PathBuf>,
+
+        /// OpenAI-compatible LLM base URL for baselines.
+        #[arg(long, env = "KB_BENCH_LLM_BASE_URL", default_value = "https://api.deepseek.com/v1")]
+        llm_base_url: String,
+
+        /// LLM model ID for baselines.
+        #[arg(long, env = "KB_BENCH_LLM_MODEL", default_value = "deepseek-chat")]
+        llm_model: String,
+
+        /// LLM API key (never written to traces or reports).
+        #[arg(long, env = "KB_BENCH_LLM_API_KEY", default_value = "")]
+        llm_api_key: String,
+
+        /// Local/OpenAI-compatible embedding server URL for `hybrid-open`.
+        #[arg(long, env = "KB_BENCH_EMBED_URL")]
+        embed_url: Option<String>,
+
+        /// Embedding model ID (default: `intfloat/multilingual-e5-small`).
+        #[arg(long, env = "KB_BENCH_EMBED_MODEL", default_value = "intfloat/multilingual-e5-small")]
+        embed_model: String,
+
+        /// Number of consecutive trials on `reliability_slice` cases (`pass^k`; default 3).
+        #[arg(long, default_value_t = 3)]
+        pass_k: u32,
+
+        /// Hard USD budget guardrail across all LLM calls in this invocation.
+        #[arg(long, default_value_t = 8.0)]
+        max_budget_usd: f64,
+
+        /// Maximum concurrent in-flight benchmark queries (default: 4).
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+
+        /// Optional max cases limit for quick dry-runs.
+        #[arg(long)]
+        limit: Option<usize>,
+
+        /// Only run cases with `reliability_slice == true`.
+        #[arg(long)]
+        reliability_only: bool,
+    },
+
+    /// Run the Live Vault Mutation & Stale PDF/DOCX track.
+    Mutate {
+        #[arg(long, default_value = "datasets/personal_kb_v1")]
+        dataset_dir: PathBuf,
+
+        #[arg(long, default_value = "results")]
+        out_dir: PathBuf,
+
+        /// Comma-separated baselines (`bm25-fixed,hybrid-open,long-context`, or empty when running adapter only).
+        #[arg(long, default_value = "bm25-fixed,hybrid-open,long-context")]
+        systems: String,
+
+        /// Optional black-box HTTP/MCP adapter config.
+        #[arg(long)]
+        adapter: Option<PathBuf>,
+
+        /// Isolated live vault directory watched by the black-box adapter (required when `--adapter` is set).
+        #[arg(long)]
+        live_vault_dir: Option<PathBuf>,
+
+        #[arg(long, env = "KB_BENCH_LLM_BASE_URL", default_value = "https://api.deepseek.com/v1")]
+        llm_base_url: String,
+
+        #[arg(long, env = "KB_BENCH_LLM_MODEL", default_value = "deepseek-chat")]
+        llm_model: String,
+
+        #[arg(long, env = "KB_BENCH_LLM_API_KEY", default_value = "")]
+        llm_api_key: String,
+
+        #[arg(long, env = "KB_BENCH_EMBED_URL")]
+        embed_url: Option<String>,
+
+        #[arg(long, env = "KB_BENCH_EMBED_MODEL", default_value = "intfloat/multilingual-e5-small")]
+        embed_model: String,
+
+        #[arg(long, default_value_t = 4.0)]
+        max_budget_usd: f64,
+    },
+
+    /// Run cross-family RAGChecker/GaRAGe Rubric #3 atomic claim entailment over saved traces.
+    Judge {
+        #[arg(long, default_value = "datasets/personal_kb_v1")]
+        dataset_dir: PathBuf,
+
+        #[arg(long, default_value = "results")]
+        results_dir: PathBuf,
+
+        /// Judge backend: `agy-run` ($0 Gemini 4 Neon) or `openai`.
+        #[arg(long, default_value = "agy-run")]
+        provider: String,
+
+        /// Path to `agy-run` binary when `--provider agy-run`.
+        #[arg(long, default_value = "agy-run")]
+        agy_bin: String,
+
+        /// Judge model name.
+        #[arg(long, default_value = "gemini-4-neon")]
+        judge_model: String,
+
+        /// OpenAI-compatible judge base URL (when `--provider openai`).
+        #[arg(long, env = "KB_BENCH_JUDGE_BASE_URL")]
+        judge_base_url: Option<String>,
+
+        /// OpenAI-compatible judge API key (when `--provider openai`).
+        #[arg(long, env = "KB_BENCH_JUDGE_API_KEY", default_value = "")]
+        judge_api_key: String,
+
+        /// Optional max cases per system to judge.
+        #[arg(long)]
+        max_per_system: Option<usize>,
+
+        /// Only judge `reliability_slice` cases.
+        #[arg(long)]
+        reliability_only: bool,
+
+        /// Maximum concurrent judge calls (default: 4).
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+    },
+
+    /// Aggregate `results/traces/*.jsonl` into `results/summary.json` and print/write Markdown tables.
+    Report {
+        #[arg(long, default_value = "results")]
+        results_dir: PathBuf,
+
+        #[arg(long, default_value = "personal_kb_v1")]
+        dataset_name: String,
+
+        /// Timestamp label recorded in summary.json & report header.
+        #[arg(long, default_value = "2026-12-17")]
+        date: String,
+
+        /// Optional Markdown output file path (e.g., `RESULTS.generated.md`).
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+    },
+
+    /// Fetch a reproducible 5,000+ note public Markdown vault and benchmark scale indexing/storage.
+    FetchScale {
+        /// Public source: `obsidian-help` or `kubernetes-docs`.
+        #[arg(long, default_value = "obsidian-help")]
+        source: String,
+
+        #[arg(long, default_value = ".hillclimb/scale")]
+        out_dir: PathBuf,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if cli.offline_demo {
+        return demo::run_offline_demo();
+    }
+
+    let Some(cmd) = cli.command else {
+        println!("Run `kb-eval-bench --offline-demo` for a $0 smoke test, or `--help` for all commands.");
+        return Ok(());
+    };
+
+    match cmd {
+        Commands::Run {
+            dataset_dir,
+            out_dir,
+            systems,
+            adapter,
+            llm_base_url,
+            llm_model,
+            llm_api_key,
+            embed_url,
+            embed_model,
+            pass_k,
+            max_budget_usd,
+            concurrency,
+            limit,
+            reliability_only,
+        } => {
+            let max_conc = concurrency.max(1);
+            let vault_dir = Arc::new(dataset_dir.join("vault"));
+            let cases_path = dataset_dir.join("cases.jsonl");
+            let mut cases: Vec<EvalCase> = load_jsonl(&cases_path)?;
+            if reliability_only {
+                cases.retain(|c| c.reliability_slice);
+            }
+            if let Some(lim) = limit {
+                cases.truncate(lim);
+            }
+            if cases.is_empty() {
+                bail!("no evaluation cases found in {}", cases_path.display());
+            }
+
+            let traces_dir = out_dir.join("traces");
+            fs::create_dir_all(&traces_dir)?;
+            let budget = BudgetGuard::new(max_budget_usd);
+
+            let embedder = match embed_url {
+                Some(url) if !url.trim().is_empty() => Some(Arc::new(EmbeddingClient::new(EmbeddingConfig {
+                    base_url: url,
+                    model: embed_model.clone(),
+                    api_key: None,
+                })?)),
+                _ => None,
+            };
+
+            let sys_list: Vec<String> = systems
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+
+            let mut metas = load_existing_meta(&out_dir)?;
+
+            if !sys_list.is_empty() {
+                if llm_api_key.trim().is_empty() {
+                    bail!(
+                        "KB_BENCH_LLM_API_KEY / --llm-api-key is required to run live baselines ({:?})",
+                        sys_list
+                    );
+                }
+                let llm = Arc::new(LlmClient::new(
+                    LlmConfig {
+                        base_url: llm_base_url,
+                        model: llm_model.clone(),
+                        api_key: llm_api_key,
+                    },
+                    budget.clone(),
+                )?);
+                let docs = load_vault_documents(&vault_dir)?;
+                let (bm25_inc_ms, hybrid_inc_ms) =
+                    measure_incremental_update_ms(&vault_dir, embedder.as_deref(), &embed_model).await?;
+
+                for sys in &sys_list {
+                    let trace_path = traces_dir.join(format!("{sys}.jsonl"));
+                    let mut out_records = Vec::new();
+                    println!(
+                        "Running baseline '{sys}' on {} cases (pass_k={pass_k}, concurrency={max_conc})...",
+                        cases.len()
+                    );
+                    let sem = Arc::new(Semaphore::new(max_conc));
+                    let mut join_set: JoinSet<Result<TraceRecord>> = JoinSet::new();
+
+                    match sys.as_str() {
+                        "bm25-fixed" => {
+                            let idx = Arc::new(Bm25Index::build(chunk_fixed_window(&docs, 500, 100)));
+                            metas.insert(
+                                sys.clone(),
+                                SystemMeta {
+                                    system: sys.clone(),
+                                    model: llm_model.clone(),
+                                    persisted_server_bytes: idx.persisted_bytes(),
+                                    incremental_update_ms: bm25_inc_ms,
+                                    architecture_note: "500-char fixed-window chunks + CJK Okapi BM25 top-8".to_owned(),
+                                },
+                            );
+                            for case in &cases {
+                                let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                for trial in 1..=trials {
+                                    let sem_c = sem.clone();
+                                    let idx_c = idx.clone();
+                                    let llm_c = llm.clone();
+                                    let vault_c = vault_dir.clone();
+                                    let case_c = case.clone();
+                                    let sys_c = sys.clone();
+                                    let model_c = llm_model.clone();
+                                    join_set.spawn(async move {
+                                        let _permit = sem_c.acquire_owned().await?;
+                                        let (ans, cost) = run_bm25_fixed(&idx_c, &llm_c, &case_c.query, 8).await?;
+                                        let ver = verify_case(&vault_c, &case_c, &ans);
+                                        Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
+                                    });
+                                }
+                            }
+                        }
+                        "hybrid-open" => {
+                            let chunks = chunk_heading_aware(&docs, 950, 24, 2);
+                            let idx = Arc::new(HybridIndex::build(chunks, embedder.as_deref(), &embed_model).await?);
+                            metas.insert(
+                                sys.clone(),
+                                SystemMeta {
+                                    system: sys.clone(),
+                                    model: llm_model.clone(),
+                                    persisted_server_bytes: idx.persisted_bytes(),
+                                    incremental_update_ms: hybrid_inc_ms,
+                                    architecture_note: format!(
+                                        "Heading-aware chunks + CJK BM25 + {} RRF (k=60) top-10",
+                                        embed_model
+                                    ),
+                                },
+                            );
+                            for case in &cases {
+                                let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                for trial in 1..=trials {
+                                    let sem_c = sem.clone();
+                                    let idx_c = idx.clone();
+                                    let emb_c = embedder.clone();
+                                    let llm_c = llm.clone();
+                                    let vault_c = vault_dir.clone();
+                                    let case_c = case.clone();
+                                    let sys_c = sys.clone();
+                                    let model_c = llm_model.clone();
+                                    join_set.spawn(async move {
+                                        let _permit = sem_c.acquire_owned().await?;
+                                        let (ans, cost) =
+                                            run_hybrid_open(&idx_c, emb_c.as_deref(), &llm_c, &case_c.query, 10)
+                                                .await?;
+                                        let ver = verify_case(&vault_c, &case_c, &ans);
+                                        Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
+                                    });
+                                }
+                            }
+                        }
+                        "long-context" => {
+                            let (corpus, all_paths) = build_long_context_corpus(&docs);
+                            let corpus = Arc::new(corpus);
+                            let all_paths = Arc::new(all_paths);
+                            metas.insert(
+                                sys.clone(),
+                                SystemMeta {
+                                    system: sys.clone(),
+                                    model: llm_model.clone(),
+                                    persisted_server_bytes: 0,
+                                    incremental_update_ms: 0,
+                                    architecture_note: format!(
+                                        "Full vault stuffed into prompt ({} KiB, prefix-cached; stateless 0 B persisted)",
+                                        corpus.len() / 1024
+                                    ),
+                                },
+                            );
+                            for case in &cases {
+                                let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                for trial in 1..=trials {
+                                    let sem_c = sem.clone();
+                                    let corp_c = corpus.clone();
+                                    let paths_c = all_paths.clone();
+                                    let llm_c = llm.clone();
+                                    let vault_c = vault_dir.clone();
+                                    let case_c = case.clone();
+                                    let sys_c = sys.clone();
+                                    let model_c = llm_model.clone();
+                                    join_set.spawn(async move {
+                                        let _permit = sem_c.acquire_owned().await?;
+                                        let (ans, cost) =
+                                            run_long_context(&corp_c, &paths_c, &llm_c, &case_c.query).await?;
+                                        let ver = verify_case(&vault_c, &case_c, &ans);
+                                        Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
+                                    });
+                                }
+                            }
+                        }
+                        other => bail!("unknown built-in system '{other}'"),
+                    }
+
+                    while let Some(res) = join_set.join_next().await {
+                        out_records.push(res??);
+                    }
+                    out_records.sort_by(|a, b| a.case_id.cmp(&b.case_id).then_with(|| a.trial.cmp(&b.trial)));
+
+                    write_jsonl(&trace_path, &out_records)?;
+                    println!(
+                        "  -> Saved {} records to {} (cumulative spend: ${:.4})",
+                        out_records.len(),
+                        trace_path.display(),
+                        budget.spent_usd()
+                    );
+                }
+            }
+
+            // Run any black-box HTTP/MCP adapters
+            for adapter_path in &adapter {
+                let cfg = AdapterConfig::load(adapter_path)?;
+                let sys_name = cfg.name.clone();
+                let cost_model = cfg.cost_model.clone();
+                let persisted = cfg.persisted_server_bytes;
+                let note = cfg.architecture_note.clone();
+                let black_box = Arc::new(BlackBoxAdapter::new(cfg, budget.clone())?);
+                println!(
+                    "Running black-box adapter '{}' on {} cases (pass_k={pass_k}, concurrency={max_conc})...",
+                    sys_name,
+                    cases.len()
+                );
+
+                metas.insert(
+                    sys_name.clone(),
+                    SystemMeta {
+                        system: sys_name.clone(),
+                        model: cost_model.clone(),
+                        persisted_server_bytes: persisted,
+                        incremental_update_ms: 150,
+                        architecture_note: note,
+                    },
+                );
+
+                let sem = Arc::new(Semaphore::new(max_conc));
+                let mut join_set: JoinSet<Result<TraceRecord>> = JoinSet::new();
+                for case in &cases {
+                    let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                    for trial in 1..=trials {
+                        let sem_c = sem.clone();
+                        let bb_c = black_box.clone();
+                        let vault_c = vault_dir.clone();
+                        let case_c = case.clone();
+                        let sys_c = sys_name.clone();
+                        let model_c = cost_model.clone();
+                        join_set.spawn(async move {
+                            let _permit = sem_c.acquire_owned().await?;
+                            let (ans, cost) = bb_c.ask(&case_c.query).await?;
+                            let ver = verify_case(&vault_c, &case_c, &ans);
+                            Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
+                        });
+                    }
+                }
+                let mut out_records = Vec::new();
+                while let Some(res) = join_set.join_next().await {
+                    out_records.push(res??);
+                }
+                out_records.sort_by(|a, b| a.case_id.cmp(&b.case_id).then_with(|| a.trial.cmp(&b.trial)));
+                let trace_path = traces_dir.join(format!("{sys_name}.jsonl"));
+                write_jsonl(&trace_path, &out_records)?;
+                println!(
+                    "  -> Saved {} records to {} (cumulative spend: ${:.4})",
+                    out_records.len(),
+                    trace_path.display(),
+                    budget.spent_usd()
+                );
+            }
+
+            save_meta(&out_dir, &metas)?;
+            println!("Done. Total estimated LLM spend this run: ${:.4}", budget.spent_usd());
+            Ok(())
+        }
+
+        Commands::Mutate {
+            dataset_dir,
+            out_dir,
+            systems,
+            adapter,
+            live_vault_dir,
+            llm_base_url,
+            llm_model,
+            llm_api_key,
+            embed_url,
+            embed_model,
+            max_budget_usd,
+        } => {
+            let vault_dir = dataset_dir.join("vault");
+            let cases: Vec<MutationCase> = load_jsonl(&dataset_dir.join("mutation_cases.jsonl"))?;
+            if cases.is_empty() {
+                bail!("no mutation cases found");
+            }
+            let traces_dir = out_dir.join("traces");
+            fs::create_dir_all(&traces_dir)?;
+            let mut_path = traces_dir.join("mutation.jsonl");
+
+            let budget = BudgetGuard::new(max_budget_usd);
+            let embedder = match embed_url {
+                Some(url) if !url.trim().is_empty() => Some(EmbeddingClient::new(EmbeddingConfig {
+                    base_url: url,
+                    model: embed_model.clone(),
+                    api_key: None,
+                })?),
+                _ => None,
+            };
+
+            let sys_list: Vec<String> = systems
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+
+            let mut all_new = Vec::new();
+            if !sys_list.is_empty() {
+                if llm_api_key.trim().is_empty() {
+                    bail!("KB_BENCH_LLM_API_KEY / --llm-api-key required for baseline mutation run");
+                }
+                let llm = LlmClient::new(
+                    LlmConfig {
+                        base_url: llm_base_url,
+                        model: llm_model,
+                        api_key: llm_api_key,
+                    },
+                    budget.clone(),
+                )?;
+                for sys in &sys_list {
+                    println!(
+                        "Running Live Vault Mutation track on baseline '{sys}' ({} cases)...",
+                        cases.len()
+                    );
+                    let recs = run_mutation_track_baseline(
+                        sys,
+                        &vault_dir,
+                        &dataset_dir,
+                        &cases,
+                        &llm,
+                        embedder.as_ref(),
+                        &embed_model,
+                    )
+                    .await?;
+                    all_new.extend(recs);
+                }
+            }
+
+            if let Some(adapter_path) = adapter {
+                let live_dir = live_vault_dir.ok_or_else(|| {
+                    anyhow::anyhow!("--live-vault-dir is required when running mutation track with --adapter")
+                })?;
+                let cfg = AdapterConfig::load(&adapter_path)?;
+                let name = cfg.name.clone();
+                let black_box = BlackBoxAdapter::new(cfg, budget.clone())?;
+                println!(
+                    "Running Live Vault Mutation track on black-box adapter '{name}' ({} cases)...",
+                    cases.len()
+                );
+                let recs = run_mutation_track_adapter(&black_box, &live_dir, &dataset_dir, &cases).await?;
+                all_new.extend(recs);
+            }
+
+            // Merge with existing mutation records (replacing matching system names so re-runs stay clean).
+            let mut existing: Vec<kb_eval_verifier::MutationTraceRecord> = load_jsonl(&mut_path)?;
+            let new_systems: std::collections::HashSet<String> = all_new.iter().map(|r| r.system.clone()).collect();
+            existing.retain(|r| !new_systems.contains(&r.system));
+            existing.extend(all_new);
+            write_jsonl(&mut_path, &existing)?;
+            println!(
+                "Saved {} total mutation records to {} (spend: ${:.4})",
+                existing.len(),
+                mut_path.display(),
+                budget.spent_usd()
+            );
+            Ok(())
+        }
+
+        Commands::Judge {
+            dataset_dir,
+            results_dir,
+            provider,
+            agy_bin,
+            judge_model,
+            judge_base_url,
+            judge_api_key,
+            max_per_system,
+            reliability_only,
+            concurrency,
+        } => {
+            let max_conc = concurrency.max(1);
+            let vault_dir = Arc::new(dataset_dir.join("vault"));
+            let traces_dir = results_dir.join("traces");
+            let backend = Arc::new(match provider.as_str() {
+                "agy-run" => JudgeBackend::AgyRun {
+                    binary: agy_bin,
+                    model: judge_model,
+                },
+                "openai" => {
+                    let base_url = judge_base_url
+                        .ok_or_else(|| anyhow::anyhow!("--judge-base-url is required for --provider openai"))?;
+                    let cli = LlmClient::new(
+                        LlmConfig {
+                            base_url,
+                            model: judge_model,
+                            api_key: judge_api_key,
+                        },
+                        BudgetGuard::new(5.0),
+                    )?;
+                    JudgeBackend::OpenAi(Arc::new(cli))
+                }
+                other => bail!("unsupported judge provider '{other}' (expected 'agy-run' or 'openai')"),
+            });
+
+            let mut judged = Vec::new();
+            let sem = Arc::new(Semaphore::new(max_conc));
+            for entry in fs::read_dir(&traces_dir)? {
+                let path = entry?.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
+                if stem == "mutation" || stem == "judge_rubric3" {
+                    continue;
+                }
+                let recs: Vec<TraceRecord> = load_jsonl(&path)?;
+                let mut candidates: Vec<TraceRecord> = recs
+                    .into_iter()
+                    .filter(|r| {
+                        r.trial == 1
+                            && r.answerable
+                            && !r.verification.detected_abstained
+                            && (!reliability_only || r.reliability_slice)
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| a.case_id.cmp(&b.case_id));
+                if let Some(lim) = max_per_system {
+                    candidates.truncate(lim);
+                }
+
+                println!(
+                    "Judging {} non-abstained answerable traces for '{}' with {} (concurrency={max_conc})...",
+                    candidates.len(),
+                    stem,
+                    backend.model_label()
+                );
+                let mut join_set = JoinSet::new();
+                for rec in candidates {
+                    let sem_c = sem.clone();
+                    let vault_c = vault_dir.clone();
+                    let backend_c = backend.clone();
+                    let stem_c = stem.clone();
+                    join_set.spawn(async move {
+                        let _permit = sem_c.acquire_owned().await?;
+                        let cid = rec.case_id.clone();
+                        match judge_trace_record(&vault_c, &rec, &backend_c).await {
+                            Ok(j) => Ok(Some(j)),
+                            Err(err) => {
+                                eprintln!("  [warn] judge failed for {stem_c} / {cid}: {err}");
+                                Ok::<_, anyhow::Error>(None)
+                            }
+                        }
+                    });
+                }
+                let mut sys_judged = Vec::new();
+                while let Some(res) = join_set.join_next().await {
+                    if let Some(j) = res?? {
+                        sys_judged.push(j);
+                    }
+                }
+                sys_judged.sort_by(|a, b| a.case_id.cmp(&b.case_id));
+                judged.extend(sys_judged);
+            }
+            judged.sort_by(|a, b| a.system.cmp(&b.system).then_with(|| a.case_id.cmp(&b.case_id)));
+
+            let out_path = traces_dir.join("judge_rubric3.jsonl");
+            write_jsonl(&out_path, &judged)?;
+            println!("Saved {} Rubric #3 verdicts to {}", judged.len(), out_path.display());
+            Ok(())
+        }
+
+        Commands::Report {
+            results_dir,
+            dataset_name,
+            date,
+            out_md,
+        } => {
+            let summary = compute_benchmark_summary(&results_dir, &dataset_name, &date)?;
+            let summary_path = results_dir.join("summary.json");
+            fs::write(&summary_path, serde_json::to_string_pretty(&summary)?)?;
+            let md = render_results_markdown(&summary);
+            if let Some(path) = out_md {
+                fs::write(&path, &md)?;
+                println!("Wrote {} and {}", summary_path.display(), path.display());
+            } else {
+                println!("{md}");
+            }
+            Ok(())
+        }
+
+        Commands::FetchScale { source, out_dir } => fetch_scale::fetch_and_bench_scale(&source, &out_dir),
+    }
+}
+
+fn make_trace(
+    system: &str,
+    model: &str,
+    trial: u32,
+    case: &EvalCase,
+    answer: kb_eval_verifier::SystemAnswer,
+    verification: kb_eval_verifier::CaseVerification,
+    estimated_cost_usd: f64,
+) -> TraceRecord {
+    TraceRecord {
+        system: system.to_owned(),
+        model: model.to_owned(),
+        trial,
+        case_id: case.id.clone(),
+        category: case.category.clone(),
+        language: case.language.clone(),
+        answerable: case.answerable,
+        reliability_slice: case.reliability_slice,
+        query: case.query.clone(),
+        answer,
+        verification,
+        estimated_cost_usd,
+    }
+}
+
+fn write_jsonl<T: serde::Serialize>(path: &Path, rows: &[T]) -> Result<()> {
+    let mut f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    for row in rows {
+        serde_json::to_writer(&mut f, row)?;
+        f.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+fn load_existing_meta(out_dir: &Path) -> Result<HashMap<String, SystemMeta>> {
+    let p = out_dir.join("pareto_meta.json");
+    if !p.exists() {
+        return Ok(HashMap::new());
+    }
+    let raw = fs::read_to_string(&p)?;
+    let list: Vec<SystemMeta> = serde_json::from_str(&raw)?;
+    Ok(list.into_iter().map(|m| (m.system.clone(), m)).collect())
+}
+
+fn save_meta(out_dir: &Path, map: &HashMap<String, SystemMeta>) -> Result<()> {
+    let mut list: Vec<&SystemMeta> = map.values().collect();
+    list.sort_by(|a, b| a.system.cmp(&b.system));
+    fs::write(out_dir.join("pareto_meta.json"), serde_json::to_string_pretty(&list)?)?;
+    Ok(())
+}

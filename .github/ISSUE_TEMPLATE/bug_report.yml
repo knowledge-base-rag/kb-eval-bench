@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a bug in the deterministic verifier, baselines, black-box adapter, dataset, or CLI
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping keep `kb-eval-bench` rigorous and reproducible.
+        **Security vulnerabilities:** Please do NOT report security issues publicly; use [GitHub Security Advisories](https://github.com/knowledge-base-rag/kb-eval-bench/security/advisories/new).
+        **Privacy:** Never paste API keys, bearer tokens, or private notes.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Deterministic verifier (`kb-eval-verifier`)
+        - Open baselines (`bm25-fixed`, `hybrid-open`, `long-context`)
+        - Black-box HTTP / MCP adapter
+        - Live Vault Mutation track
+        - Cross-family Rubric #3 judge
+        - Dataset (`datasets/personal_kb_v1`)
+        - CLI / reporting / statistics
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the defect or unexpected scoring behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction command
+      description: Exact CLI command, OS, Rust version, and relevant trace line (sanitized).
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What the verifier, baseline, or CLI should have produced.
+    validations:
+      required: true

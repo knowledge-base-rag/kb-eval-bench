@@ -1,0 +1,59 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Length 327 >>
+stream
+BT
+/F1 11 Tf
+54 740 Td
+15 TL
+(SOC 2 TYPE II COMPLIANCE AUDIT EXECUTIVE SUMMARY \(2026\)) Tj
+T* (Auditor: Northstar Assurance LLP) Tj
+T* (Observation Period: January 1, 2026 through June 30, 2026) Tj
+T* (Annual Audit Engagement Fee: $42,500 USD) Tj
+T* (Penetration Test Completed: May 14, 2026 \(zero critical findings\)) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 254 >>
+stream
+BT
+/F1 11 Tf
+54 740 Td
+15 TL
+(Remediation Window for Medium Findings: 21 business days.) Tj
+T* (Findings Count: 0 Critical, 0 High, 2 Low \(both closed prior to report\).) Tj
+T* (Zero-Retention Verification: Confirmed 0 rows in vault_files table.) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000595 00000 n 
+0000000721 00000 n 
+0000001025 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1151
+%%EOF

@@ -1,0 +1,30 @@
+[
+  {
+    "system": "bm25-fixed",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 140646,
+    "incremental_update_ms": 4,
+    "architecture_note": "500-char fixed-window chunks + CJK Okapi BM25 top-8"
+  },
+  {
+    "system": "hybrid-open",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 566077,
+    "incremental_update_ms": 1157,
+    "architecture_note": "Heading-aware chunks + CJK BM25 + intfloat/multilingual-e5-small RRF (k=60) top-10"
+  },
+  {
+    "system": "kb-rag",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 150,
+    "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, local multilingual-e5-small RRF, 0 B customer notes persisted on server)"
+  },
+  {
+    "system": "long-context",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 0,
+    "architecture_note": "Full vault stuffed into prompt (46 KiB, prefix-cached; stateless 0 B persisted)"
+  }
+]

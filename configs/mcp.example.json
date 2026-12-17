@@ -1,0 +1,17 @@
+{
+  "name": "mcp-endpoint",
+  "protocol": "mcp_http",
+  "endpoint_url": "${MCP_BENCH_ENDPOINT}",
+  "cost_model": "deepseek-chat",
+  "headers": {
+    "Authorization": "Bearer ${MCP_BENCH_TOKEN}"
+  },
+  "extra_body": {
+    "vault_id": 1
+  },
+  "query_field": "query",
+  "mcp_tool_name": "vault_ask",
+  "timeout_secs": 120,
+  "persisted_server_bytes": 0,
+  "architecture_note": "Streamable HTTP MCP endpoint calling tools/call vault_ask"
+}
