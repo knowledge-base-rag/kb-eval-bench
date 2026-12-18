@@ -1,0 +1,30 @@
+[
+  {
+    "system": "bm25-fixed",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 6955740,
+    "incremental_update_ms": 83,
+    "architecture_note": "500-char fixed-window chunks + CJK Okapi BM25 top-8"
+  },
+  {
+    "system": "hybrid-open",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 15576125,
+    "incremental_update_ms": 820,
+    "architecture_note": "Heading-aware chunks + CJK BM25 + intfloat/multilingual-e5-small RRF (k=60) top-10"
+  },
+  {
+    "system": "kb-rag",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 150,
+    "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, 0 B customer notes persisted on server)"
+  },
+  {
+    "system": "long-context-128k",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 0,
+    "architecture_note": "Recency-capped 128K-safe window (202/1240 newest files, 344 KiB, ~91988 est tokens, prefix-cached; 0 B persisted)"
+  }
+]

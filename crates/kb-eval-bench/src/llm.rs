@@ -193,6 +193,16 @@ impl LlmClient {
     }
 }
 
+/// Returns `true` when an LLM HTTP error indicates the prompt exceeded the model's context window.
+#[must_use]
+pub fn is_context_length_error(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    msg.contains("maximum context length")
+        || msg.contains("context_length_exceeded")
+        || msg.contains("context window")
+        || msg.contains("too many tokens")
+}
+
 fn parse_usage(val: &Value) -> TokenUsage {
     let prompt_tokens = val["prompt_tokens"].as_u64().unwrap_or(0);
     let completion_tokens = val["completion_tokens"].as_u64().unwrap_or(0);

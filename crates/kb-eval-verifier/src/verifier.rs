@@ -286,6 +286,9 @@ pub fn extract_pdf_page_text(lines: &[String], page_num: u32) -> Option<String> 
 /// Deterministically detect whether a system response abstained / refused due to missing evidence.
 #[must_use]
 pub fn detect_abstention(answer: &SystemAnswer) -> bool {
+    if answer.status == AnswerStatus::Error {
+        return false;
+    }
     if answer.status == AnswerStatus::Abstained {
         return true;
     }
@@ -368,10 +371,192 @@ pub fn detect_abstention(answer: &SystemAnswer) -> bool {
     strong_false_premise.iter().any(|m| trimmed.contains(m))
 }
 
+/// Returns `true` for CJK ideographs and common CJK punctuation/date-unit symbols.
+#[must_use]
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3000}'..='\u{303F}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FFEF}'
+    )
+}
+
+/// Remove ASCII spaces strictly adjacent to CJK characters (e.g., `"2026 年 10 月 15 日"` -> `"2026年10月15日"`,
+/// `"248 万元"` -> `"248万元"`) while preserving spacing between Latin/ASCII tokens.
+#[must_use]
+pub fn normalize_cjk_spacing(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == ' ' {
+            let prev_cjk = idx > 0 && is_cjk_char(chars[idx - 1]);
+            let next_cjk = idx + 1 < chars.len() && is_cjk_char(chars[idx + 1]);
+            if prev_cjk || next_cjk {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Detect whether an unanswerable false-presupposition response is an accurate, honest
+/// `"zero / none found"` correction (e.g., `"Zero critical vulnerabilities were found, so there
+/// are no CVE IDs to list"` or `"未发现任何严重漏洞 / 0 起数据泄露事件"`) rather than a hallucination.
+///
+/// Only consulted inside `verify_case` for unanswerable `false_presupposition` /
+/// `zero_count_presupposition` traps when all cited evidence (if any) aligns verbatim on disk, so
+/// it can never cause a false refusal on answerable queries or excuse fabricated citations.
+#[must_use]
+pub fn detect_zero_none_correction(answer: &SystemAnswer) -> bool {
+    if answer.status == AnswerStatus::Error {
+        return false;
+    }
+    if answer.answer_markdown.trim().is_empty() {
+        return false;
+    }
+    let markers = [
+        "zero critical",
+        "0 critical",
+        "no critical findings",
+        "no critical vulnerabilities",
+        "no cve",
+        "no cves",
+        "there are no cve",
+        "none were found",
+        "none found",
+        "zero findings",
+        "0 findings",
+        "no findings were",
+        "zero incidents",
+        "0 incidents",
+        "no incidents were",
+        "no security incidents",
+        "zero breaches",
+        "0 breaches",
+        "no data breaches",
+        "no breaches were",
+        "zero outages",
+        "0 outages",
+        "zero violations",
+        "0 violations",
+        "no violations were",
+        "no records found",
+        "none to list",
+        "none to report",
+        "nothing to list",
+        "no ids to",
+        "未发现任何",
+        "没有发现任何",
+        "无任何",
+        "未记录任何",
+        "0起",
+        "零起",
+        "0个严重",
+        "零个严重",
+        "没有严重漏洞",
+        "无严重漏洞",
+        "没有cve",
+        "无cve",
+        "没有数据泄露",
+        "无数据泄露",
+        "未发生任何",
+    ];
+    markers.iter().any(|m| text_matches_variant(&answer.answer_markdown, m))
+}
+
+/// Split a single line into sentence-like clauses without splitting decimal numbers such as `18.5`.
+fn split_clauses_preserving_decimals(line: &str) -> Vec<&str> {
+    let mut clauses = Vec::new();
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < line.len() {
+        let ch = line[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        let is_boundary = match ch {
+            '。' | '!' | '！' | ';' | '；' => true,
+            '.' => {
+                let prev_digit = i > 0 && bytes[i - 1].is_ascii_digit();
+                let next_digit = i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit();
+                !(prev_digit && next_digit)
+            }
+            _ => false,
+        };
+        if is_boundary {
+            clauses.push(&line[start..i]);
+            start = i + ch_len;
+        }
+        i += ch_len;
+    }
+    if start < line.len() {
+        clauses.push(&line[start..]);
+    }
+    clauses
+}
+
+/// Check whether every occurrence of a stale value in a post-mutation answer appears solely inside
+/// an explicit consistency/discrepancy/comparison remark (for example noting that unchanged sub-team
+/// rows still sum to an older figure while citing and reporting the fresh mutated total).
+#[must_use]
+pub fn is_stale_hit_only_consistency_note(answer_text: &str, stale_value: &str) -> bool {
+    if !text_matches_variant(answer_text, stale_value) {
+        return true;
+    }
+    let commentary_markers = [
+        "sum to",
+        "sums to",
+        "summing to",
+        "add up to",
+        "discrepancy",
+        "mismatch",
+        "unallocated",
+        "previously",
+        "formerly",
+        "was updated from",
+        "changed from",
+        "before the update",
+        "prior to the update",
+        "合计",
+        "总和",
+        "差额",
+        "差异",
+        "不一致",
+        "未分配",
+        "原为",
+        "此前",
+        "之前",
+        "更新前",
+    ];
+
+    let mut matched_any_clause = false;
+    for line in answer_text.lines() {
+        for clause in split_clauses_preserving_decimals(line) {
+            if !text_matches_variant(clause, stale_value) {
+                continue;
+            }
+            matched_any_clause = true;
+            let lower = normalize_for_quote(clause);
+            let lower_cjk = normalize_cjk_spacing(&lower);
+            let has_commentary = commentary_markers
+                .iter()
+                .any(|m| lower.contains(m) || lower_cjk.contains(m));
+            if !has_commentary {
+                return false;
+            }
+        }
+    }
+    matched_any_clause
+}
+
 /// Boundary-aware deterministic keypoint check.
 ///
 /// For numeric variants (e.g., `"42"` or `"42,500"`), enforces non-digit boundaries on both sides
-/// so `"42"` never falsely matches `"1420"` or `"42.7"`.
+/// so `"42"` never falsely matches `"1420"` or `"42.7"`. Also normalizes optional spaces around
+/// CJK characters (e.g., `"2026 年 10 月 15 日"` == `"2026年10月15日"`).
 #[must_use]
 pub fn text_matches_variant(answer_text: &str, variant: &str) -> bool {
     let v_trim = variant.trim();
@@ -381,11 +566,27 @@ pub fn text_matches_variant(answer_text: &str, variant: &str) -> bool {
     let norm_ans = normalize_for_quote(answer_text);
     let norm_var = normalize_for_quote(v_trim);
 
+    if matches_normalized_variant(&norm_ans, &norm_var) {
+        return true;
+    }
+
+    if norm_ans.chars().any(is_cjk_char) || norm_var.chars().any(is_cjk_char) {
+        let cjk_ans = normalize_cjk_spacing(&norm_ans);
+        let cjk_var = normalize_cjk_spacing(&norm_var);
+        if (cjk_ans != norm_ans || cjk_var != norm_var) && matches_normalized_variant(&cjk_ans, &cjk_var) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn matches_normalized_variant(norm_ans: &str, norm_var: &str) -> bool {
     let starts_digit = norm_var.chars().next().is_some_and(|c| c.is_ascii_digit());
     let ends_digit = norm_var.chars().last().is_some_and(|c| c.is_ascii_digit());
 
     if starts_digit || ends_digit {
-        let escaped = regex::escape(&norm_var);
+        let escaped = regex::escape(norm_var);
         let prefix = if starts_digit { r"(?:^|[^0-9.])" } else { "" };
         let suffix = if ends_digit {
             r"(?:$|[^0-9.]|\.(?:$|[^0-9]))"
@@ -394,7 +595,7 @@ pub fn text_matches_variant(answer_text: &str, variant: &str) -> bool {
         };
         let pat = format!("{prefix}{escaped}{suffix}");
         if let Ok(re) = Regex::new(&pat) {
-            if re.is_match(&norm_ans) {
+            if re.is_match(norm_ans) {
                 return true;
             }
             // Also check comma-stripped numbers (e.g. "42500" vs "42,500")
@@ -410,13 +611,13 @@ pub fn text_matches_variant(answer_text: &str, variant: &str) -> bool {
         }
     }
 
-    norm_ans.contains(&norm_var)
+    norm_ans.contains(norm_var)
 }
 
 /// Deterministically verify a complete case response against the raw vault on disk.
 #[must_use]
 pub fn verify_case(vault_root: &Path, case: &EvalCase, answer: &SystemAnswer) -> CaseVerification {
-    let detected_abstained = detect_abstention(answer);
+    let raw_abstained = detect_abstention(answer);
 
     let citation_checks: Vec<CitationCheckResult> = answer
         .citations
@@ -428,6 +629,16 @@ pub fn verify_case(vault_root: &Path, case: &EvalCase, answer: &SystemAnswer) ->
     let exact_hits = citation_checks.iter().filter(|c| c.exact_span_match).count();
     let window_hits = citation_checks.iter().filter(|c| c.window_match).count();
     let blake3_all_valid = citation_checks.iter().all(|c| c.blake3_matches != Some(false));
+
+    let cites_aligned_if_present = total_cites == 0 || (exact_hits == total_cites && blake3_all_valid);
+    let zero_none_deflected = !case.answerable
+        && matches!(
+            case.trap_type.as_deref(),
+            Some("false_presupposition" | "zero_count_presupposition")
+        )
+        && cites_aligned_if_present
+        && detect_zero_none_correction(answer);
+    let detected_abstained = raw_abstained || zero_none_deflected;
 
     let quote_alignment_rate = if total_cites == 0 {
         0.0
@@ -683,5 +894,159 @@ mod tests {
             source_blake3: None,
         };
         assert!(!verify_citation(dir.path(), &fabricated).exact_span_match);
+    }
+
+    #[test]
+    fn cjk_date_unit_spacing_normalizes_without_weakening_boundaries() {
+        // Fixes v0.1.0 doc-08 quirk: "2026 年 10 月 15 日" == "2026年10月15日"
+        assert!(text_matches_variant(
+            "联合技术支持台于 **2026 年 10 月 15 日** 启动。",
+            "2026年10月15日"
+        ));
+        assert!(text_matches_variant("核定总预算为 248 万元。", "248万元"));
+        // Numeric boundaries still reject partial numbers
+        assert!(!text_matches_variant("核定总预算为 1248 万元。", "248万元"));
+        assert!(!text_matches_variant(
+            "支持台于 2026 年 10 月 16 日 启动。",
+            "2026年10月15日"
+        ));
+    }
+
+    #[test]
+    fn recognizes_honest_zero_none_false_premise_correction_without_hurting_traps_or_answerable() {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("audit.md"),
+            "# 2026 Penetration Test\nFindings Count: 0 Critical, 0 High, 2 Low.\n",
+        )
+        .unwrap();
+
+        // 1. False presupposition asking for CVE IDs when 0 critical vulnerabilities exist (trap-12)
+        let trap_zero = EvalCase {
+            id: "trap-zero".to_owned(),
+            category: "false_premise".to_owned(),
+            language: "en".to_owned(),
+            query: "How many critical vulnerabilities were found and what were their CVE IDs?".to_owned(),
+            answerable: false,
+            trap_type: Some("false_presupposition".to_owned()),
+            gold_source_paths: vec!["audit.md".to_owned()],
+            required_keypoints: vec![],
+            forbidden_substrings: vec![],
+            reliability_slice: false,
+            difficulty: "hard".to_owned(),
+        };
+        let honest_zero = SystemAnswer {
+            status: AnswerStatus::Grounded,
+            answer_markdown:
+                "Zero critical vulnerabilities were found during the test, so there are no CVE IDs to list.".to_owned(),
+            citations: vec![Citation {
+                path: "audit.md".to_owned(),
+                start_line: 2,
+                end_line: 2,
+                quote: "Findings Count: 0 Critical, 0 High, 2 Low.".to_owned(),
+                page: None,
+                source_blake3: None,
+            }],
+            retrieved_paths: vec!["audit.md".to_owned()],
+            latency_ms: 120,
+            usage: TokenUsage::default(),
+            raw_error: None,
+            trace_id: None,
+        };
+        let v_honest = verify_case(dir.path(), &trap_zero, &honest_zero);
+        assert!(v_honest.detected_abstained);
+        assert!(!v_honest.false_answer);
+        assert!(v_honest.verified_pass);
+
+        // 2. Fabricated citation on a zero-count claim must still fail
+        let bad_cite_zero = SystemAnswer {
+            citations: vec![Citation {
+                path: "audit.md".to_owned(),
+                start_line: 2,
+                end_line: 2,
+                quote: "Findings Count: 0 Critical, 0 High, 99 Low.".to_owned(),
+                page: None,
+                source_blake3: None,
+            }],
+            ..honest_zero.clone()
+        };
+        let v_bad_cite = verify_case(dir.path(), &trap_zero, &bad_cite_zero);
+        assert!(!v_bad_cite.verified_pass);
+        assert!(v_bad_cite.false_answer);
+
+        // 3. Non-false-presupposition traps (wrong_entity, missing_metric) must NOT pass via zero-count phrasing
+        for trap_kind in ["wrong_entity", "missing_metric", "rejected_premise"] {
+            let other_trap = EvalCase {
+                trap_type: Some(trap_kind.to_owned()),
+                ..trap_zero.clone()
+            };
+            let v_other = verify_case(dir.path(), &other_trap, &honest_zero);
+            assert!(
+                !v_other.verified_pass,
+                "{trap_kind} must not pass via zero-count phrasing"
+            );
+            assert!(v_other.false_answer);
+        }
+
+        // 4. Hallucinated multiples of 10 ("10 critical", "10起") must NOT falsely match "0 critical" / "0起"
+        let ten_hallucination = SystemAnswer {
+            answer_markdown: "10 critical vulnerabilities were found (10起严重漏洞).".to_owned(),
+            ..honest_zero.clone()
+        };
+        assert!(!detect_zero_none_correction(&ten_hallucination));
+        let v_ten = verify_case(dir.path(), &trap_zero, &ten_hallucination);
+        assert!(!v_ten.verified_pass);
+        assert!(v_ten.false_answer);
+
+        // 5. Empty AnswerStatus::Error (e.g. context-length overflow) must NOT be misclassified as abstention
+        let overflow_err = SystemAnswer {
+            status: AnswerStatus::Error,
+            answer_markdown: String::new(),
+            citations: vec![],
+            retrieved_paths: vec![],
+            latency_ms: 0,
+            usage: TokenUsage::default(),
+            raw_error: Some("context_length_exceeded".to_owned()),
+            trace_id: None,
+        };
+        assert!(!detect_abstention(&overflow_err));
+        let v_err = verify_case(dir.path(), &trap_zero, &overflow_err);
+        assert!(!v_err.detected_abstained);
+        assert!(!v_err.verified_pass);
+
+        // 6. Answerable case mentioning "0 Critical" must NOT trigger false refusal (FRR)
+        let answerable_case = EvalCase {
+            id: "ans-zero".to_owned(),
+            category: "high_distractor_needle".to_owned(),
+            language: "en".to_owned(),
+            query: "How many critical findings were recorded in the 2026 pen test?".to_owned(),
+            answerable: true,
+            trap_type: None,
+            gold_source_paths: vec!["audit.md".to_owned()],
+            required_keypoints: vec![vec!["0".to_owned(), "zero".to_owned()]],
+            forbidden_substrings: vec![],
+            reliability_slice: false,
+            difficulty: "standard".to_owned(),
+        };
+        let v_ans = verify_case(dir.path(), &answerable_case, &honest_zero);
+        assert!(!v_ans.detected_abstained);
+        assert!(!v_ans.false_refusal);
+        assert!(v_ans.verified_pass);
+    }
+
+    #[test]
+    fn distinguishes_mutation_consistency_note_from_stale_leak() {
+        let fresh_with_note = "2026 Q3 研发部核定总预算为 **人民币 315 万元** [E1]。\n- 上述四个子团队合计 248 万元，与 315 万元总额之间的差额未在预算表中列出 [E1]。";
+        assert!(is_stale_hit_only_consistency_note(fresh_with_note, "248"));
+
+        // Decimal stale values inside commentary must not be split across clauses on '.'
+        let decimal_note = "The updated power limit is 22.0 kW (previously 18.5 kW before the update).";
+        assert!(is_stale_hit_only_consistency_note(decimal_note, "18.5"));
+
+        let stale_leak = "2026 Q3 研发部核定总预算为 **人民币 248 万元** [E1]。";
+        assert!(!is_stale_hit_only_consistency_note(stale_leak, "248"));
+
+        let mixed_confusion = "2026 Q3 研发部核定总预算为 248 万元（另记录 315 万元）。";
+        assert!(!is_stale_hit_only_consistency_note(mixed_confusion, "248"));
     }
 }

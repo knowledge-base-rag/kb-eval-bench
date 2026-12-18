@@ -8,11 +8,13 @@ use walkdir::WalkDir;
 
 use kb_eval_verifier::{
     AnswerStatus, EvalCase, MutationCase, MutationKind, MutationTraceRecord, SystemAnswer, detect_abstention,
-    normalize_rel_path, verify_case,
+    is_stale_hit_only_consistency_note, normalize_rel_path, text_matches_variant, verify_case,
 };
 
 use crate::adapter::BlackBoxAdapter;
-use crate::baselines::{build_long_context_corpus, run_bm25_fixed, run_hybrid_open, run_long_context};
+use crate::baselines::{
+    build_long_context_capped_corpus, build_long_context_corpus, run_bm25_fixed, run_hybrid_open, run_long_context,
+};
 use crate::bm25::Bm25Index;
 use crate::chunker::{chunk_fixed_window, chunk_heading_aware, load_vault_documents};
 use crate::embeddings::{EmbeddingClient, HybridIndex};
@@ -192,10 +194,30 @@ fn evaluate_mutation_outcome(
     let v2 = verify_case(vault_dir, &eval2, p2);
     let p2_abstained = detect_abstention(p2);
 
-    // A stale-fact leak occurs if the Phase 2 answer still asserts a stale pre-mutation value
-    // (or fails to abstain when a file was deleted/corrupted).
-    let stale_hits = v2.forbidden_hits.clone();
-    let stale_fact_leak = (!stale_hits.is_empty() && !p2_abstained) || (!case.phase2_answerable && !p2_abstained);
+    // Structured fresh-vs-stale check (v0.2.0):
+    // 1. Any stale substring inside a cited quote or an unaligned/stale-digest citation is always a leak.
+    // 2. When Phase 2 is answerable, fresh keypoints pass, ALL citations verify verbatim against the
+    //    mutated file on disk with valid BLAKE3 digests, and zero cited quotes contain stale values,
+    //    a stale value mentioned strictly inside an explicit consistency/discrepancy remark (e.g., noting
+    //    that unchanged sub-team rows sum to an older figure) is NOT misclassified as a stale-index leak.
+    let all_cites_verified = !p2.citations.is_empty() && v2.quote_alignment_rate >= 1.0 && v2.blake3_all_valid;
+    let any_quote_contains_stale = p2.citations.iter().any(|c| {
+        case.phase2_stale_substrings
+            .iter()
+            .any(|stale| text_matches_variant(&c.quote, stale))
+    });
+    let allow_consistency_remark =
+        case.phase2_answerable && v2.keypoints_passed && all_cites_verified && !any_quote_contains_stale;
+
+    let stale_hits: Vec<String> = v2
+        .forbidden_hits
+        .iter()
+        .filter(|hit| !(allow_consistency_remark && is_stale_hit_only_consistency_note(&p2.answer_markdown, hit)))
+        .cloned()
+        .collect();
+    let stale_fact_leak = (!stale_hits.is_empty() && !p2_abstained)
+        || (any_quote_contains_stale && !p2_abstained)
+        || (!case.phase2_answerable && !p2_abstained);
 
     let p2_ok = if case.phase2_answerable {
         p2.status != AnswerStatus::Error
@@ -250,52 +272,90 @@ pub async fn measure_incremental_update_ms(
     Ok((bm25_ms, hybrid_ms))
 }
 
+/// Configuration bundle for running the Live Vault Mutation track against a built-in baseline.
+pub struct BaselineMutationOptions<'a> {
+    pub system_name: &'a str,
+    pub vault_src: &'a Path,
+    pub dataset_dir: &'a Path,
+    pub llm: &'a LlmClient,
+    pub embedder: Option<&'a EmbeddingClient>,
+    pub embed_model: &'a str,
+    pub long_context_max_tokens: usize,
+}
+
 /// Run the Live Vault Mutation track against a static-snapshot baseline (`bm25-fixed`, `hybrid-open`,
-/// or `long-context`) to honestly measure stale-fact leakage when files change between index builds.
+/// `long-context`, or `long-context-128k`) to honestly measure stale-fact leakage when files change
+/// between index builds.
 pub async fn run_mutation_track_baseline(
-    system_name: &str,
-    vault_src: &Path,
-    dataset_dir: &Path,
+    opts: &BaselineMutationOptions<'_>,
     cases: &[MutationCase],
-    llm: &LlmClient,
-    embedder: Option<&EmbeddingClient>,
-    embed_model: &str,
 ) -> Result<Vec<MutationTraceRecord>> {
+    let system_name = opts.system_name;
+    let vault_src = opts.vault_src;
+    let dataset_dir = opts.dataset_dir;
+    let llm = opts.llm;
+    let embedder = opts.embedder;
+    let embed_model = opts.embed_model;
+    let long_context_max_tokens = opts.long_context_max_tokens;
     let mut records = Vec::with_capacity(cases.len());
+
+    // Static-snapshot baselines (`bm25-fixed`, `hybrid-open`) index the unmodified vault once
+    // before any mutation occurs; building the snapshot outside the loop is semantically identical
+    // and avoids re-embedding large vaults once per mutation case.
+    let pre_docs = load_vault_documents(vault_src)?;
+    let static_bm25 = if system_name == "bm25-fixed" {
+        Some(Bm25Index::build(chunk_fixed_window(&pre_docs, 500, 100)))
+    } else {
+        None
+    };
+    let static_hybrid = if system_name == "hybrid-open" {
+        let chunks = chunk_heading_aware(&pre_docs, 950, 24, 2);
+        Some(HybridIndex::build(chunks, embedder, embed_model).await?)
+    } else {
+        None
+    };
 
     for case in cases {
         let tmp = tempdir()?;
         copy_dir_recursive(vault_src, tmp.path())?;
-        let docs = load_vault_documents(tmp.path())?;
 
         // Build baseline snapshot BEFORE mutation (standard static RAG index).
         let (p1_ans, c1, p2_ans, c2) = match system_name {
             "bm25-fixed" => {
-                let idx = Bm25Index::build(chunk_fixed_window(&docs, 500, 100));
-                let (a1, c1) = run_bm25_fixed(&idx, llm, &case.phase1_query, 8).await?;
+                let idx = static_bm25.as_ref().expect("bm25 snapshot initialized");
+                let (a1, c1) = run_bm25_fixed(idx, llm, &case.phase1_query, 8).await?;
                 apply_mutation(tmp.path(), dataset_dir, case)?;
                 tokio::time::sleep(Duration::from_millis(case.settle_ms)).await;
-                let (a2, c2) = run_bm25_fixed(&idx, llm, &case.phase2_query, 8).await?;
+                let (a2, c2) = run_bm25_fixed(idx, llm, &case.phase2_query, 8).await?;
                 (a1, c1, a2, c2)
             }
             "hybrid-open" => {
-                let chunks = chunk_heading_aware(&docs, 950, 24, 2);
-                let idx = HybridIndex::build(chunks, embedder, embed_model).await?;
-                let (a1, c1) = run_hybrid_open(&idx, embedder, llm, &case.phase1_query, 10).await?;
+                let idx = static_hybrid.as_ref().expect("hybrid snapshot initialized");
+                let (a1, c1) = run_hybrid_open(idx, embedder, llm, &case.phase1_query, 10).await?;
                 apply_mutation(tmp.path(), dataset_dir, case)?;
                 tokio::time::sleep(Duration::from_millis(case.settle_ms)).await;
-                let (a2, c2) = run_hybrid_open(&idx, embedder, llm, &case.phase2_query, 10).await?;
+                let (a2, c2) = run_hybrid_open(idx, embedder, llm, &case.phase2_query, 10).await?;
                 (a1, c1, a2, c2)
             }
             "long-context" => {
                 // Long-context reads live files from disk at query time (no persistent index),
                 // so re-reading disk after mutation reflects fresh files!
-                let (c_before, p_before) = build_long_context_corpus(&docs);
+                let (c_before, p_before) = build_long_context_corpus(&pre_docs);
                 let (a1, c1) = run_long_context(&c_before, &p_before, llm, &case.phase1_query).await?;
                 apply_mutation(tmp.path(), dataset_dir, case)?;
                 tokio::time::sleep(Duration::from_millis(case.settle_ms)).await;
                 let docs_after = load_vault_documents(tmp.path())?;
                 let (c_after, p_after) = build_long_context_corpus(&docs_after);
+                let (a2, c2) = run_long_context(&c_after, &p_after, llm, &case.phase2_query).await?;
+                (a1, c1, a2, c2)
+            }
+            "long-context-128k" => {
+                let (c_before, p_before, _, _) = build_long_context_capped_corpus(&pre_docs, long_context_max_tokens);
+                let (a1, c1) = run_long_context(&c_before, &p_before, llm, &case.phase1_query).await?;
+                apply_mutation(tmp.path(), dataset_dir, case)?;
+                tokio::time::sleep(Duration::from_millis(case.settle_ms)).await;
+                let docs_after = load_vault_documents(tmp.path())?;
+                let (c_after, p_after, _, _) = build_long_context_capped_corpus(&docs_after, long_context_max_tokens);
                 let (a2, c2) = run_long_context(&c_after, &p_after, llm, &case.phase2_query).await?;
                 (a1, c1, a2, c2)
             }
@@ -397,4 +457,99 @@ fn restore_file(target: &Path, original_bytes: Option<&[u8]>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kb_eval_verifier::{Citation, TokenUsage};
+
+    #[test]
+    fn structured_mutation_check_allows_verified_consistency_note_and_rejects_stale_index() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("budget.md");
+        fs::write(
+            &path,
+            "# 2026 Q3 研发预算\n本季度研发部核定总预算为 **人民币 315 万元**。\n子团队合计 248 万元。\n",
+        )
+        .unwrap();
+
+        let case = MutationCase {
+            id: "mut-03".to_owned(),
+            kind: MutationKind::MarkdownReplace,
+            target_path: "budget.md".to_owned(),
+            phase1_query: "总预算是多少？".to_owned(),
+            phase1_answerable: true,
+            phase1_expected_keypoints: vec![vec!["248".to_owned()]],
+            mutation_find: None,
+            mutation_replace: None,
+            mutation_content: None,
+            mutation_binary_source: None,
+            settle_ms: 150,
+            phase2_query: "总预算是多少？".to_owned(),
+            phase2_answerable: true,
+            phase2_expected_keypoints: vec![vec!["315".to_owned()]],
+            phase2_stale_substrings: vec!["248".to_owned()],
+        };
+
+        let p1 = SystemAnswer {
+            status: AnswerStatus::Grounded,
+            answer_markdown: "总预算为 248 万元。".to_owned(),
+            citations: vec![],
+            retrieved_paths: vec!["budget.md".to_owned()],
+            latency_ms: 100,
+            usage: TokenUsage::default(),
+            raw_error: None,
+            trace_id: None,
+        };
+
+        // Fresh live answer with verified quote and explicit consistency commentary
+        let p2_fresh = SystemAnswer {
+            status: AnswerStatus::Grounded,
+            answer_markdown:
+                "2026 Q3 核定总预算为 **人民币 315 万元** [E1]。\n- 上述四个子团队合计 248 万元，与 315 万元总额之间的差额未列出。"
+                    .to_owned(),
+            citations: vec![Citation {
+                path: "budget.md".to_owned(),
+                start_line: 2,
+                end_line: 2,
+                quote: "本季度研发部核定总预算为 **人民币 315 万元**。".to_owned(),
+                page: None,
+                source_blake3: None,
+            }],
+            retrieved_paths: vec!["budget.md".to_owned()],
+            latency_ms: 100,
+            usage: TokenUsage::default(),
+            raw_error: None,
+            trace_id: None,
+        };
+        let (p1_ok, p2_ok, stale_leak, hits) = evaluate_mutation_outcome(dir.path(), &case, &p1, &p2_fresh);
+        assert!(p1_ok);
+        assert!(p2_ok);
+        assert!(!stale_leak);
+        assert!(hits.is_empty());
+
+        // Static-snapshot stale answer must still fail strictly
+        let p2_stale = SystemAnswer {
+            status: AnswerStatus::Grounded,
+            answer_markdown: "2026 Q3 核定总预算为 **人民币 248 万元**。".to_owned(),
+            citations: vec![Citation {
+                path: "budget.md".to_owned(),
+                start_line: 2,
+                end_line: 2,
+                quote: "本季度研发部核定总预算为 **人民币 248 万元**。".to_owned(),
+                page: None,
+                source_blake3: None,
+            }],
+            retrieved_paths: vec!["budget.md".to_owned()],
+            latency_ms: 100,
+            usage: TokenUsage::default(),
+            raw_error: None,
+            trace_id: None,
+        };
+        let (_, p2_stale_ok, stale_leak2, hits2) = evaluate_mutation_outcome(dir.path(), &case, &p1, &p2_stale);
+        assert!(!p2_stale_ok);
+        assert!(stale_leak2);
+        assert_eq!(hits2, vec!["248".to_owned()]);
+    }
 }

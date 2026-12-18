@@ -117,7 +117,13 @@ pub fn compute_benchmark_summary(
         HashMap::new()
     };
 
-    let system_order = ["bm25-fixed", "hybrid-open", "long-context", "kb-rag"];
+    let system_order = [
+        "bm25-fixed",
+        "hybrid-open",
+        "long-context",
+        "long-context-128k",
+        "kb-rag",
+    ];
     let mut system_traces: BTreeMap<String, Vec<TraceRecord>> = BTreeMap::new();
 
     if traces_dir.exists() {
@@ -322,7 +328,7 @@ pub fn compute_benchmark_summary(
     // Paired bootstrap p-values comparing kb-rag against each baseline on common cases
     let mut paired_p_values = BTreeMap::new();
     if let Some(kbrag_vec) = trial1_vectors.get("kb-rag") {
-        for other in ["bm25-fixed", "hybrid-open", "long-context"] {
+        for other in ["bm25-fixed", "hybrid-open", "long-context", "long-context-128k"] {
             if let Some(other_vec) = trial1_vectors.get(other) {
                 let mut a = Vec::new();
                 let mut b = Vec::new();
