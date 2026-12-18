@@ -9,6 +9,7 @@ mod judge;
 mod llm;
 mod mutation;
 mod report;
+mod scale_v2;
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -24,13 +25,18 @@ use tokio::task::JoinSet;
 use kb_eval_verifier::{EvalCase, MutationCase, TraceRecord, verify_case};
 
 use crate::adapter::{AdapterConfig, BlackBoxAdapter};
-use crate::baselines::{build_long_context_corpus, run_bm25_fixed, run_hybrid_open, run_long_context};
+use crate::baselines::{
+    build_long_context_capped_corpus, build_long_context_corpus, estimate_prompt_tokens, run_bm25_fixed,
+    run_hybrid_open, run_long_context,
+};
 use crate::bm25::Bm25Index;
 use crate::chunker::{chunk_fixed_window, chunk_heading_aware, load_vault_documents};
 use crate::embeddings::{EmbeddingClient, EmbeddingConfig, HybridIndex};
 use crate::judge::{JudgeBackend, judge_trace_record};
 use crate::llm::{BudgetGuard, LlmClient, LlmConfig};
-use crate::mutation::{measure_incremental_update_ms, run_mutation_track_adapter, run_mutation_track_baseline};
+use crate::mutation::{
+    BaselineMutationOptions, measure_incremental_update_ms, run_mutation_track_adapter, run_mutation_track_baseline,
+};
 use crate::report::{SystemMeta, compute_benchmark_summary, load_jsonl, render_results_markdown};
 
 #[derive(Parser)]
@@ -60,9 +66,13 @@ enum Commands {
         #[arg(long, default_value = "results")]
         out_dir: PathBuf,
 
-        /// Comma-separated list of built-in systems (`bm25-fixed,hybrid-open,long-context`).
+        /// Comma-separated list of built-in systems (`bm25-fixed,hybrid-open,long-context,long-context-128k`).
         #[arg(long, default_value = "bm25-fixed,hybrid-open,long-context")]
         systems: String,
+
+        /// Maximum estimated prompt tokens for the recency-capped `long-context-128k` baseline.
+        #[arg(long, default_value_t = 92_000)]
+        long_context_max_tokens: usize,
 
         /// Optional JSON adapter config for a black-box HTTP REST or MCP endpoint (repeatable).
         #[arg(long)]
@@ -117,9 +127,13 @@ enum Commands {
         #[arg(long, default_value = "results")]
         out_dir: PathBuf,
 
-        /// Comma-separated baselines (`bm25-fixed,hybrid-open,long-context`, or empty when running adapter only).
+        /// Comma-separated baselines (`bm25-fixed,hybrid-open,long-context,long-context-128k`, or empty when running adapter only).
         #[arg(long, default_value = "bm25-fixed,hybrid-open,long-context")]
         systems: String,
+
+        /// Maximum estimated prompt tokens for the recency-capped `long-context-128k` baseline.
+        #[arg(long, default_value_t = 92_000)]
+        long_context_max_tokens: usize,
 
         /// Optional black-box HTTP/MCP adapter config.
         #[arg(long)]
@@ -215,6 +229,17 @@ enum Commands {
         #[arg(long, default_value = ".hillclimb/scale")]
         out_dir: PathBuf,
     },
+
+    /// Deterministically generate the 1,240-file `datasets/scale_kb_v2` corpus and verify manifest hashes.
+    GenerateScaleV2 {
+        #[arg(long, default_value = "datasets/scale_kb_v2")]
+        out_dir: PathBuf,
+
+        /// Verify generated vault/mutations BLAKE3 tree hashes against an existing `manifest.json`
+        /// instead of overwriting `cases.jsonl`/`mutation_cases.jsonl`/`manifest.json`.
+        #[arg(long)]
+        verify_manifest: bool,
+    },
 }
 
 #[tokio::main]
@@ -234,6 +259,7 @@ async fn main() -> Result<()> {
             dataset_dir,
             out_dir,
             systems,
+            long_context_max_tokens,
             adapter,
             llm_base_url,
             llm_model,
@@ -248,6 +274,7 @@ async fn main() -> Result<()> {
         } => {
             let max_conc = concurrency.max(1);
             let vault_dir = Arc::new(dataset_dir.join("vault"));
+            ensure_vault_dir_exists(&dataset_dir, &vault_dir)?;
             let cases_path = dataset_dir.join("cases.jsonl");
             let mut cases: Vec<EvalCase> = load_jsonl(&cases_path)?;
             if reliability_only {
@@ -383,8 +410,109 @@ async fn main() -> Result<()> {
                         }
                         "long-context" => {
                             let (corpus, all_paths) = build_long_context_corpus(&docs);
+                            let est_tokens = estimate_prompt_tokens(&corpus);
                             let corpus = Arc::new(corpus);
                             let all_paths = Arc::new(all_paths);
+
+                            // Probe Case 0 Trial 1 first: warms prefix cache on small vaults and
+                            // captures real API context-length overflow cleanly on large vaults
+                            // without spamming redundant HTTP 400 calls.
+                            let first_case = &cases[0];
+                            let (first_ans, first_cost) =
+                                run_long_context(&corpus, &all_paths, &llm, &first_case.query).await?;
+                            let first_ver = verify_case(&vault_dir, first_case, &first_ans);
+                            let overflow_err = if first_ans.status == kb_eval_verifier::AnswerStatus::Error {
+                                first_ans.raw_error.clone()
+                            } else {
+                                None
+                            };
+                            out_records.push(make_trace(
+                                sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
+                            ));
+
+                            let arch_note = if let Some(ref err_msg) = overflow_err {
+                                format!(
+                                    "Full vault stuffed into prompt ({} KiB, ~{} est tokens; API context overflow: {})",
+                                    corpus.len() / 1024,
+                                    est_tokens,
+                                    err_msg.chars().take(160).collect::<String>()
+                                )
+                            } else {
+                                format!(
+                                    "Full vault stuffed into prompt ({} KiB, ~{} est tokens, prefix-cached; stateless 0 B persisted)",
+                                    corpus.len() / 1024,
+                                    est_tokens
+                                )
+                            };
+                            metas.insert(
+                                sys.clone(),
+                                SystemMeta {
+                                    system: sys.clone(),
+                                    model: llm_model.clone(),
+                                    persisted_server_bytes: 0,
+                                    incremental_update_ms: 0,
+                                    architecture_note: arch_note,
+                                },
+                            );
+
+                            if let Some(ref err_msg) = overflow_err {
+                                println!(
+                                    "  [overflow] Full-vault long-context exceeded API window on probe: {err_msg}"
+                                );
+                                for (idx, case) in cases.iter().enumerate() {
+                                    let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                    let start_trial = if idx == 0 { 2 } else { 1 };
+                                    for trial in start_trial..=trials {
+                                        let ans = kb_eval_verifier::SystemAnswer {
+                                            status: kb_eval_verifier::AnswerStatus::Error,
+                                            answer_markdown: String::new(),
+                                            citations: Vec::new(),
+                                            retrieved_paths: Vec::new(),
+                                            latency_ms: 0,
+                                            usage: kb_eval_verifier::TokenUsage::default(),
+                                            raw_error: Some(err_msg.clone()),
+                                            trace_id: None,
+                                        };
+                                        let ver = verify_case(&vault_dir, case, &ans);
+                                        out_records.push(make_trace(sys, &llm_model, trial, case, ans, ver, 0.0));
+                                    }
+                                }
+                            } else {
+                                for (idx, case) in cases.iter().enumerate() {
+                                    let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                    let start_trial = if idx == 0 { 2 } else { 1 };
+                                    for trial in start_trial..=trials {
+                                        let sem_c = sem.clone();
+                                        let corp_c = corpus.clone();
+                                        let paths_c = all_paths.clone();
+                                        let llm_c = llm.clone();
+                                        let vault_c = vault_dir.clone();
+                                        let case_c = case.clone();
+                                        let sys_c = sys.clone();
+                                        let model_c = llm_model.clone();
+                                        join_set.spawn(async move {
+                                            let _permit = sem_c.acquire_owned().await?;
+                                            let (ans, cost) =
+                                                run_long_context(&corp_c, &paths_c, &llm_c, &case_c.query).await?;
+                                            let ver = verify_case(&vault_c, &case_c, &ans);
+                                            Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        "long-context-128k" => {
+                            let (corpus, included_paths, included_count, est_tokens) =
+                                build_long_context_capped_corpus(&docs, long_context_max_tokens);
+                            let corpus = Arc::new(corpus);
+                            let included_paths = Arc::new(included_paths);
+                            println!(
+                                "  long-context-128k packed {}/{} newest files ({} KiB, ~{} est tokens); warming prefix cache on case 1...",
+                                included_count,
+                                docs.len(),
+                                corpus.len() / 1024,
+                                est_tokens
+                            );
                             metas.insert(
                                 sys.clone(),
                                 SystemMeta {
@@ -393,29 +521,80 @@ async fn main() -> Result<()> {
                                     persisted_server_bytes: 0,
                                     incremental_update_ms: 0,
                                     architecture_note: format!(
-                                        "Full vault stuffed into prompt ({} KiB, prefix-cached; stateless 0 B persisted)",
-                                        corpus.len() / 1024
+                                        "Recency-capped 128K-safe window ({}/{} newest files, {} KiB, ~{} est tokens, prefix-cached; 0 B persisted)",
+                                        included_count,
+                                        docs.len(),
+                                        corpus.len() / 1024,
+                                        est_tokens
                                     ),
                                 },
                             );
-                            for case in &cases {
-                                let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
-                                for trial in 1..=trials {
-                                    let sem_c = sem.clone();
-                                    let corp_c = corpus.clone();
-                                    let paths_c = all_paths.clone();
-                                    let llm_c = llm.clone();
-                                    let vault_c = vault_dir.clone();
-                                    let case_c = case.clone();
-                                    let sys_c = sys.clone();
-                                    let model_c = llm_model.clone();
-                                    join_set.spawn(async move {
-                                        let _permit = sem_c.acquire_owned().await?;
-                                        let (ans, cost) =
-                                            run_long_context(&corp_c, &paths_c, &llm_c, &case_c.query).await?;
-                                        let ver = verify_case(&vault_c, &case_c, &ans);
-                                        Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
-                                    });
+
+                            // Warm up the provider prefix cache with Case 0 Trial 1 before concurrent workers launch.
+                            let first_case = &cases[0];
+                            let (first_ans, first_cost) =
+                                run_long_context(&corpus, &included_paths, &llm, &first_case.query).await?;
+                            let first_ver = verify_case(&vault_dir, first_case, &first_ans);
+                            let overflow_err = if first_ans.status == kb_eval_verifier::AnswerStatus::Error {
+                                first_ans.raw_error.clone()
+                            } else {
+                                None
+                            };
+                            println!(
+                                "  warmup probe: prompt_tokens={}, cached_tokens={}, completion_tokens={}, cost=${:.5}",
+                                first_ans.usage.prompt_tokens,
+                                first_ans.usage.cached_prompt_tokens,
+                                first_ans.usage.completion_tokens,
+                                first_cost
+                            );
+                            out_records.push(make_trace(
+                                sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
+                            ));
+
+                            if let Some(ref err_msg) = overflow_err {
+                                println!(
+                                    "  [overflow] long-context-128k exceeded API window on warmup probe: {err_msg}"
+                                );
+                                for (idx, case) in cases.iter().enumerate() {
+                                    let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                    let start_trial = if idx == 0 { 2 } else { 1 };
+                                    for trial in start_trial..=trials {
+                                        let ans = kb_eval_verifier::SystemAnswer {
+                                            status: kb_eval_verifier::AnswerStatus::Error,
+                                            answer_markdown: String::new(),
+                                            citations: Vec::new(),
+                                            retrieved_paths: Vec::new(),
+                                            latency_ms: 0,
+                                            usage: kb_eval_verifier::TokenUsage::default(),
+                                            raw_error: Some(err_msg.clone()),
+                                            trace_id: None,
+                                        };
+                                        let ver = verify_case(&vault_dir, case, &ans);
+                                        out_records.push(make_trace(sys, &llm_model, trial, case, ans, ver, 0.0));
+                                    }
+                                }
+                            } else {
+                                let capped_sem = Arc::new(Semaphore::new(max_conc.min(2)));
+                                for (idx, case) in cases.iter().enumerate() {
+                                    let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                    let start_trial = if idx == 0 { 2 } else { 1 };
+                                    for trial in start_trial..=trials {
+                                        let sem_c = capped_sem.clone();
+                                        let corp_c = corpus.clone();
+                                        let paths_c = included_paths.clone();
+                                        let llm_c = llm.clone();
+                                        let vault_c = vault_dir.clone();
+                                        let case_c = case.clone();
+                                        let sys_c = sys.clone();
+                                        let model_c = llm_model.clone();
+                                        join_set.spawn(async move {
+                                            let _permit = sem_c.acquire_owned().await?;
+                                            let (ans, cost) =
+                                                run_long_context(&corp_c, &paths_c, &llm_c, &case_c.query).await?;
+                                            let ver = verify_case(&vault_c, &case_c, &ans);
+                                            Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -505,6 +684,7 @@ async fn main() -> Result<()> {
             dataset_dir,
             out_dir,
             systems,
+            long_context_max_tokens,
             adapter,
             live_vault_dir,
             llm_base_url,
@@ -515,6 +695,15 @@ async fn main() -> Result<()> {
             max_budget_usd,
         } => {
             let vault_dir = dataset_dir.join("vault");
+            let sys_list: Vec<String> = systems
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if !sys_list.is_empty() {
+                ensure_vault_dir_exists(&dataset_dir, &vault_dir)?;
+            }
             let cases: Vec<MutationCase> = load_jsonl(&dataset_dir.join("mutation_cases.jsonl"))?;
             if cases.is_empty() {
                 bail!("no mutation cases found");
@@ -532,13 +721,6 @@ async fn main() -> Result<()> {
                 })?),
                 _ => None,
             };
-
-            let sys_list: Vec<String> = systems
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
 
             let mut all_new = Vec::new();
             if !sys_list.is_empty() {
@@ -558,16 +740,16 @@ async fn main() -> Result<()> {
                         "Running Live Vault Mutation track on baseline '{sys}' ({} cases)...",
                         cases.len()
                     );
-                    let recs = run_mutation_track_baseline(
-                        sys,
-                        &vault_dir,
-                        &dataset_dir,
-                        &cases,
-                        &llm,
-                        embedder.as_ref(),
-                        &embed_model,
-                    )
-                    .await?;
+                    let opts = BaselineMutationOptions {
+                        system_name: sys,
+                        vault_src: &vault_dir,
+                        dataset_dir: &dataset_dir,
+                        llm: &llm,
+                        embedder: embedder.as_ref(),
+                        embed_model: &embed_model,
+                        long_context_max_tokens,
+                    };
+                    let recs = run_mutation_track_baseline(&opts, &cases).await?;
                     all_new.extend(recs);
                 }
             }
@@ -616,6 +798,7 @@ async fn main() -> Result<()> {
         } => {
             let max_conc = concurrency.max(1);
             let vault_dir = Arc::new(dataset_dir.join("vault"));
+            ensure_vault_dir_exists(&dataset_dir, &vault_dir)?;
             let traces_dir = results_dir.join("traces");
             let backend = Arc::new(match provider.as_str() {
                 "agy-run" => JudgeBackend::AgyRun {
@@ -725,7 +908,60 @@ async fn main() -> Result<()> {
         }
 
         Commands::FetchScale { source, out_dir } => fetch_scale::fetch_and_bench_scale(&source, &out_dir),
+
+        Commands::GenerateScaleV2 {
+            out_dir,
+            verify_manifest,
+        } => {
+            let generated = scale_v2::generate_scale_v2(&out_dir, !verify_manifest)?;
+            if verify_manifest {
+                let manifest_path = out_dir.join("manifest.json");
+                let raw = fs::read_to_string(&manifest_path)
+                    .with_context(|| format!("missing manifest {}", manifest_path.display()))?;
+                let expected: scale_v2::ScaleV2Manifest = serde_json::from_str(&raw)?;
+                if generated.vault_tree_blake3 != expected.vault_tree_blake3
+                    || generated.mutations_tree_blake3 != expected.mutations_tree_blake3
+                {
+                    bail!(
+                        "manifest hash mismatch! expected vault={} mutations={}, got vault={} mutations={}",
+                        expected.vault_tree_blake3,
+                        expected.mutations_tree_blake3,
+                        generated.vault_tree_blake3,
+                        generated.mutations_tree_blake3
+                    );
+                }
+                println!("Verified manifest BLAKE3 hashes cleanly.");
+            }
+            println!(
+                "Generated {} ({} files: {} md, {} pdf, {} docx; {:.2} MiB raw; ~{} est prompt tokens = {:.1}x 128K)",
+                generated.dataset,
+                generated.vault_file_count,
+                generated.markdown_files,
+                generated.pdf_files,
+                generated.docx_files,
+                generated.raw_vault_bytes as f64 / (1024.0 * 1024.0),
+                generated.estimated_prompt_tokens,
+                generated.estimated_prompt_tokens as f64 / 128_000.0
+            );
+            println!("  vault_tree_blake3:     {}", generated.vault_tree_blake3);
+            println!("  mutations_tree_blake3: {}", generated.mutations_tree_blake3);
+            Ok(())
+        }
     }
+}
+
+fn ensure_vault_dir_exists(dataset_dir: &Path, vault_dir: &Path) -> Result<()> {
+    if !vault_dir.exists() {
+        if dataset_dir.join("manifest.json").exists() {
+            bail!(
+                "vault directory '{}' not found; generate it first with `kb-eval-bench generate-scale-v2 --out-dir {} --verify-manifest`",
+                vault_dir.display(),
+                dataset_dir.display()
+            );
+        }
+        bail!("vault directory '{}' does not exist", vault_dir.display());
+    }
+    Ok(())
 }
 
 fn make_trace(

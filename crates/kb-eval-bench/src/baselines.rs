@@ -9,7 +9,7 @@ use kb_eval_verifier::{AnswerStatus, Citation, LoadedDocument, SystemAnswer, Tok
 use crate::bm25::Bm25Index;
 use crate::chunker::Chunk;
 use crate::embeddings::{EmbeddingClient, HybridIndex};
-use crate::llm::LlmClient;
+use crate::llm::{LlmClient, is_context_length_error};
 
 /// Open, transparent system prompt shared identically across `bm25-fixed`, `hybrid-open`,
 /// and `long-context` (zero strawman handicapping).
@@ -168,6 +168,159 @@ async fn run_with_chunks(
     Ok((ans, completion.cost_usd))
 }
 
+/// Deterministic mixed-language prompt token estimator (ASCII ~3.8 chars/tok, CJK ~1.5 chars/tok).
+#[must_use]
+pub fn estimate_prompt_tokens(text: &str) -> usize {
+    let mut ascii_chars = 0usize;
+    let mut non_ascii_chars = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii_chars += 1;
+        } else {
+            non_ascii_chars += 1;
+        }
+    }
+    ((ascii_chars as f64 / 3.8) + (non_ascii_chars as f64 / 1.5)).ceil() as usize
+}
+
+/// Extract a deterministic `YYYY-MM-DD` recency sort key from YAML frontmatter or filename
+/// so `long-context-128k` fairly prioritizes the newest notes when a vault exceeds 128K tokens.
+#[must_use]
+pub fn extract_doc_recency_key(doc: &LoadedDocument) -> String {
+    let mut best = String::new();
+    let mut in_frontmatter = false;
+    for (idx, line) in doc.lines.iter().take(25).enumerate() {
+        let trimmed = line.trim();
+        if idx == 0 && trimmed == "---" {
+            in_frontmatter = true;
+            continue;
+        }
+        if in_frontmatter && trimmed == "---" {
+            break;
+        }
+        if in_frontmatter {
+            let lower = trimmed.to_ascii_lowercase();
+            for key in ["updated:", "effective_date:", "date:", "as_of:", "published:"] {
+                if let Some(rest) = lower.strip_prefix(key)
+                    && let Some(d) = find_iso_date(rest.trim())
+                    && d > best
+                {
+                    best = d;
+                }
+            }
+        }
+    }
+    if best.is_empty()
+        && let Some(d) = find_iso_date(&doc.rel_path)
+    {
+        best = d;
+    }
+    if best.is_empty()
+        && let Some(d) = find_year_quarter_date(&doc.rel_path)
+    {
+        best = d;
+    }
+    if best.is_empty() { "0000-00-00".to_owned() } else { best }
+}
+
+fn find_iso_date(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 10 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 10 {
+        let sub = &bytes[i..i + 10];
+        if sub[0..4].iter().all(u8::is_ascii_digit)
+            && (sub[4] == b'-' || sub[4] == b'_')
+            && sub[5..7].iter().all(u8::is_ascii_digit)
+            && (sub[7] == b'-' || sub[7] == b'_')
+            && sub[8..10].iter().all(u8::is_ascii_digit)
+        {
+            return Some(format!(
+                "{}-{}-{}",
+                std::str::from_utf8(&sub[0..4]).ok()?,
+                std::str::from_utf8(&sub[5..7]).ok()?,
+                std::str::from_utf8(&sub[8..10]).ok()?
+            ));
+        }
+    }
+    None
+}
+
+fn find_year_quarter_date(s: &str) -> Option<String> {
+    let lower = s.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    if bytes.len() < 7 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 7 {
+        let sub = &bytes[i..i + 7];
+        if sub[0..4].iter().all(u8::is_ascii_digit)
+            && (sub[4] == b'-' || sub[4] == b'_')
+            && sub[5] == b'q'
+            && matches!(sub[6], b'1'..=b'4')
+        {
+            let year = std::str::from_utf8(&sub[0..4]).ok()?;
+            let month = match sub[6] {
+                b'1' => "03",
+                b'2' => "06",
+                b'3' => "09",
+                _ => "12",
+            };
+            return Some(format!("{year}-{month}-28"));
+        }
+    }
+    None
+}
+
+/// Format a single document into the numbered prompt block format used by `long-context` controls.
+fn format_doc_for_long_context(doc: &LoadedDocument) -> String {
+    let mut block = String::new();
+    if !doc.extractable {
+        block.push_str(&format!(
+            "=== FILE: {} (UNREADABLE / NO EXTRACTABLE TEXT) ===\n\n",
+            doc.rel_path
+        ));
+        return block;
+    }
+    block.push_str(&format!("=== FILE: {} ===\n", doc.rel_path));
+    for (idx, line) in doc.lines.iter().enumerate() {
+        block.push_str(&format!("L{}: {line}\n", idx + 1));
+    }
+    block.push('\n');
+    block
+}
+
+/// Build a fair recency-capped `long-context-128k` corpus keeping the newest whole files that fit
+/// within `max_prompt_tokens` (leaving safe headroom inside a 128K window for instructions, query,
+/// and completion).
+#[must_use]
+pub fn build_long_context_capped_corpus(
+    docs: &[LoadedDocument],
+    max_prompt_tokens: usize,
+) -> (String, Vec<String>, usize, usize) {
+    let mut ranked: Vec<(String, &LoadedDocument)> = docs.iter().map(|d| (extract_doc_recency_key(d), d)).collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.rel_path.cmp(&a.1.rel_path)));
+
+    let mut corpus = String::new();
+    let mut included_paths = Vec::new();
+    let mut est_tokens = 0usize;
+
+    for (_date, doc) in ranked {
+        let block = format_doc_for_long_context(doc);
+        let block_tokens = estimate_prompt_tokens(&block);
+        if est_tokens + block_tokens > max_prompt_tokens {
+            break;
+        }
+        corpus.push_str(&block);
+        included_paths.push(doc.rel_path.clone());
+        est_tokens += block_tokens;
+    }
+
+    let included_count = included_paths.len();
+    (corpus, included_paths, included_count, est_tokens)
+}
+
 /// Build the full-vault numbered context block once for the `long-context` stuffing control
 /// (enabling automatic LLM prompt-prefix caching across queries).
 #[must_use]
@@ -176,23 +329,15 @@ pub fn build_long_context_corpus(docs: &[LoadedDocument]) -> (String, Vec<String
     let mut all_paths = Vec::new();
     for doc in docs {
         all_paths.push(doc.rel_path.clone());
-        if !doc.extractable {
-            corpus.push_str(&format!(
-                "=== FILE: {} (UNREADABLE / NO EXTRACTABLE TEXT) ===\n\n",
-                doc.rel_path
-            ));
-            continue;
-        }
-        corpus.push_str(&format!("=== FILE: {} ===\n", doc.rel_path));
-        for (idx, line) in doc.lines.iter().enumerate() {
-            corpus.push_str(&format!("L{}: {line}\n", idx + 1));
-        }
-        corpus.push('\n');
+        corpus.push_str(&format_doc_for_long_context(doc));
     }
     (corpus, all_paths)
 }
 
 /// Run `long-context` stuffing control on one query.
+///
+/// Context-window overflow HTTP errors (e.g. >128K tokens) are recorded cleanly as
+/// `AnswerStatus::Error` with the verbatim API error message rather than aborting the run.
 pub async fn run_long_context(
     full_corpus: &str,
     all_paths: &[String],
@@ -207,8 +352,28 @@ pub async fn run_long_context(
         "{BASELINE_CITATION_SYSTEM_PROMPT}\n\nCOMPLETE VAULT CONTENTS (with 1-indexed line numbers):\n{full_corpus}"
     );
     let user_prompt = format!("QUESTION:\n{query}");
-    let completion = llm.complete_json(&system_with_vault, &user_prompt).await?;
-    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let ans = parse_baseline_json(&completion.content, all_paths.to_vec(), latency_ms, completion.usage);
-    Ok((ans, completion.cost_usd))
+    match llm.complete_json(&system_with_vault, &user_prompt).await {
+        Ok(completion) => {
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let ans = parse_baseline_json(&completion.content, all_paths.to_vec(), latency_ms, completion.usage);
+            Ok((ans, completion.cost_usd))
+        }
+        Err(err) if is_context_length_error(&err) => {
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            Ok((
+                SystemAnswer {
+                    status: AnswerStatus::Error,
+                    answer_markdown: String::new(),
+                    citations: Vec::new(),
+                    retrieved_paths: Vec::new(),
+                    latency_ms,
+                    usage: TokenUsage::default(),
+                    raw_error: Some(format!("{err:#}")),
+                    trace_id: None,
+                },
+                0.0,
+            ))
+        }
+        Err(err) => Err(err),
+    }
 }

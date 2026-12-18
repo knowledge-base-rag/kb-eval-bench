@@ -7,3 +7,5 @@
 __pycache__/
 *.pyc
 .venv/
+/datasets/scale_kb_v2/vault/
+/datasets/scale_kb_v2/mutations/

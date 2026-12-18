@@ -13,4 +13,7 @@ pub use schema::*;
 pub use stats::{
     BootstrapCi, ReliabilitySummary, bootstrap_mean_ci, compute_reliability, paired_bootstrap_pvalue, percentile_u64,
 };
-pub use verifier::{detect_abstention, extract_pdf_page_text, verify_case, verify_citation};
+pub use verifier::{
+    detect_abstention, detect_zero_none_correction, extract_pdf_page_text, is_stale_hit_only_consistency_note,
+    normalize_cjk_spacing, text_matches_variant, verify_case, verify_citation,
+};

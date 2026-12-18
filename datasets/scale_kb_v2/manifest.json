@@ -1,0 +1,17 @@
+{
+  "dataset": "scale_kb_v2",
+  "version": "0.2.0",
+  "seed": 20261218,
+  "vault_file_count": 1240,
+  "markdown_files": 1232,
+  "pdf_files": 4,
+  "docx_files": 4,
+  "raw_vault_bytes": 2001306,
+  "estimated_prompt_tokens": 574288,
+  "total_cases": 48,
+  "unanswerable_cases": 12,
+  "reliability_slice_cases": 12,
+  "mutation_cases": 6,
+  "vault_tree_blake3": "5173d4906dc2fff1e096d430007355410c2a423fd98aae0f74018129b41f6452",
+  "mutations_tree_blake3": "349b6e2277906429ccd985b0736525968f31716d14499d5a498fdfded0094e03"
+}
