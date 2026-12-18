@@ -77,3 +77,31 @@ fn personal_kb_v1_dataset_and_binaries_verify_cleanly() {
         }
     }
 }
+
+#[test]
+fn obsidian_help_v1_cases_and_manifest_validate_cleanly() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let ds_dir = repo_root.join("datasets/obsidian_help_v1");
+
+    let manifest_raw = fs::read_to_string(ds_dir.join("manifest.json")).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
+    assert_eq!(manifest["dataset"].as_str(), Some("obsidian_help_v1"));
+    assert_eq!(manifest["vault_file_count"].as_u64(), Some(6557));
+    assert_eq!(manifest["total_cases"].as_u64(), Some(36));
+    assert_eq!(manifest["unanswerable_cases"].as_u64(), Some(9));
+
+    let cases_raw = fs::read_to_string(ds_dir.join("cases.jsonl")).unwrap();
+    let cases: Vec<EvalCase> = cases_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(cases.len(), 36);
+    assert_eq!(cases.iter().filter(|c| !c.answerable).count(), 9);
+    assert_eq!(cases.iter().filter(|c| c.reliability_slice).count(), 12);
+}

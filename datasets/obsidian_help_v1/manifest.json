@@ -1,0 +1,13 @@
+{
+  "dataset": "obsidian_help_v1",
+  "version": "0.3.0",
+  "repo_url": "https://github.com/obsidianmd/obsidian-help.git",
+  "commit_sha": "50c20c5bae8441eb229711dd85c52f9c15f4e4b1",
+  "vault_file_count": 6557,
+  "raw_vault_bytes": 35687892,
+  "estimated_prompt_tokens": 10567649,
+  "total_cases": 36,
+  "unanswerable_cases": 9,
+  "reliability_slice_cases": 12,
+  "vault_tree_blake3": "b2ef80c15b3d947e80a76d2aaee446392c879fd43a4631cf52c259ab59be3377"
+}

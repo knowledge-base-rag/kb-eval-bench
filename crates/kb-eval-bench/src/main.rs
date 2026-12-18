@@ -1,4 +1,5 @@
 mod adapter;
+mod agentic;
 mod baselines;
 mod bm25;
 mod chunker;
@@ -25,6 +26,7 @@ use tokio::task::JoinSet;
 use kb_eval_verifier::{EvalCase, MutationCase, TraceRecord, verify_case};
 
 use crate::adapter::{AdapterConfig, BlackBoxAdapter};
+use crate::agentic::{DEFAULT_AGENTIC_MAX_TURNS, run_agentic_open};
 use crate::baselines::{
     build_long_context_capped_corpus, build_long_context_corpus, estimate_prompt_tokens, run_bm25_fixed,
     run_hybrid_open, run_long_context,
@@ -66,13 +68,21 @@ enum Commands {
         #[arg(long, default_value = "results")]
         out_dir: PathBuf,
 
-        /// Comma-separated list of built-in systems (`bm25-fixed,hybrid-open,long-context,long-context-128k`).
+        /// Comma-separated list of built-in systems (`bm25-fixed,hybrid-open,agentic-open,long-context,long-context-1m,long-context-128k`).
         #[arg(long, default_value = "bm25-fixed,hybrid-open,long-context")]
         systems: String,
 
         /// Maximum estimated prompt tokens for the recency-capped `long-context-128k` baseline.
         #[arg(long, default_value_t = 92_000)]
         long_context_max_tokens: usize,
+
+        /// Maximum tool-calling turns for the equal-compute `agentic-open` baseline (default: 8).
+        #[arg(long, default_value_t = DEFAULT_AGENTIC_MAX_TURNS)]
+        agentic_max_turns: usize,
+
+        /// Optional disk cache directory for `hybrid-open` / `agentic-open` dense embeddings.
+        #[arg(long, env = "KB_BENCH_EMBED_CACHE_DIR")]
+        embed_cache_dir: Option<PathBuf>,
 
         /// Optional JSON adapter config for a black-box HTTP REST or MCP endpoint (repeatable).
         #[arg(long)]
@@ -198,6 +208,10 @@ enum Commands {
         #[arg(long)]
         reliability_only: bool,
 
+        /// Optional comma-separated list of system stems to judge (merges into existing `judge_rubric3.jsonl`).
+        #[arg(long)]
+        only_systems: Option<String>,
+
         /// Maximum concurrent judge calls (default: 4).
         #[arg(long, default_value_t = 4)]
         concurrency: usize,
@@ -230,6 +244,20 @@ enum Commands {
         out_dir: PathBuf,
     },
 
+    /// Fetch the pinned external real-world `obsidianmd/obsidian-help` corpus (`datasets/obsidian_help_v1/vault`).
+    FetchObsidianHelp {
+        #[arg(long, default_value = "datasets/obsidian_help_v1")]
+        out_dir: PathBuf,
+
+        /// Optional explicit commit SHA override (defaults to `manifest.json` pin).
+        #[arg(long)]
+        commit: Option<String>,
+
+        /// Verify checkout commit SHA and `vault_tree_blake3` against `manifest.json`.
+        #[arg(long)]
+        verify_manifest: bool,
+    },
+
     /// Deterministically generate the 1,240-file `datasets/scale_kb_v2` corpus and verify manifest hashes.
     GenerateScaleV2 {
         #[arg(long, default_value = "datasets/scale_kb_v2")]
@@ -260,6 +288,8 @@ async fn main() -> Result<()> {
             out_dir,
             systems,
             long_context_max_tokens,
+            agentic_max_turns,
+            embed_cache_dir,
             adapter,
             llm_base_url,
             llm_model,
@@ -324,9 +354,15 @@ async fn main() -> Result<()> {
                     },
                     budget.clone(),
                 )?);
-                let docs = load_vault_documents(&vault_dir)?;
-                let (bm25_inc_ms, hybrid_inc_ms) =
-                    measure_incremental_update_ms(&vault_dir, embedder.as_deref(), &embed_model).await?;
+                let docs = Arc::new(load_vault_documents(&vault_dir)?);
+                let needs_inc_ms = sys_list
+                    .iter()
+                    .any(|s| matches!(s.as_str(), "bm25-fixed" | "hybrid-open" | "agentic-open"));
+                let (bm25_inc_ms, hybrid_inc_ms) = if needs_inc_ms {
+                    measure_incremental_update_ms(&vault_dir, embedder.as_deref(), &embed_model).await?
+                } else {
+                    (0, 0)
+                };
 
                 for sys in &sys_list {
                     let trace_path = traces_dir.join(format!("{sys}.jsonl"));
@@ -372,7 +408,15 @@ async fn main() -> Result<()> {
                         }
                         "hybrid-open" => {
                             let chunks = chunk_heading_aware(&docs, 950, 24, 2);
-                            let idx = Arc::new(HybridIndex::build(chunks, embedder.as_deref(), &embed_model).await?);
+                            let idx = Arc::new(
+                                HybridIndex::build_with_cache(
+                                    chunks,
+                                    embedder.as_deref(),
+                                    &embed_model,
+                                    embed_cache_dir.as_deref(),
+                                )
+                                .await?,
+                            );
                             metas.insert(
                                 sys.clone(),
                                 SystemMeta {
@@ -405,6 +449,201 @@ async fn main() -> Result<()> {
                                         let ver = verify_case(&vault_c, &case_c, &ans);
                                         Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
                                     });
+                                }
+                            }
+                        }
+                        "agentic-open" => {
+                            let chunks = chunk_heading_aware(&docs, 950, 24, 2);
+                            let idx = Arc::new(
+                                HybridIndex::build_with_cache(
+                                    chunks,
+                                    embedder.as_deref(),
+                                    &embed_model,
+                                    embed_cache_dir.as_deref(),
+                                )
+                                .await?,
+                            );
+                            metas.insert(
+                                sys.clone(),
+                                SystemMeta {
+                                    system: sys.clone(),
+                                    model: llm_model.clone(),
+                                    persisted_server_bytes: idx.persisted_bytes(),
+                                    incremental_update_ms: hybrid_inc_ms,
+                                    architecture_note: format!(
+                                        "Equal-compute multi-step tool-calling RAG (search_chunks + read_lines + list_files over hybrid-open BM25 + {}, max {} turns; no Read-Ledger verifier or HippoRAG)",
+                                        embed_model, agentic_max_turns
+                                    ),
+                                },
+                            );
+                            for case in &cases {
+                                let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                for trial in 1..=trials {
+                                    let sem_c = sem.clone();
+                                    let idx_c = idx.clone();
+                                    let docs_c = docs.clone();
+                                    let emb_c = embedder.clone();
+                                    let llm_c = llm.clone();
+                                    let vault_c = vault_dir.clone();
+                                    let case_c = case.clone();
+                                    let sys_c = sys.clone();
+                                    let model_c = llm_model.clone();
+                                    join_set.spawn(async move {
+                                        let _permit = sem_c.acquire_owned().await?;
+                                        let (ans, cost) = run_agentic_open(
+                                            &vault_c,
+                                            &docs_c,
+                                            &idx_c,
+                                            emb_c.as_deref(),
+                                            &llm_c,
+                                            &case_c.query,
+                                            agentic_max_turns,
+                                        )
+                                        .await?;
+                                        let ver = verify_case(&vault_c, &case_c, &ans);
+                                        Ok(make_trace(&sys_c, &model_c, trial, &case_c, ans, ver, cost))
+                                    });
+                                }
+                            }
+                        }
+                        "long-context-1m" => {
+                            let (corpus, all_paths) = build_long_context_corpus(&docs);
+                            let est_tokens = estimate_prompt_tokens(&corpus);
+                            println!(
+                                "  long-context-1m packed ALL {} files ({:.2} MiB, ~{} est tokens); running 2 sequential warmup queries to verify prefix cache...",
+                                docs.len(),
+                                corpus.len() as f64 / (1024.0 * 1024.0),
+                                est_tokens
+                            );
+
+                            // Sequential warmup query #1 (primes provider KV prefix cache).
+                            let first_case = &cases[0];
+                            let (first_ans, first_cost) =
+                                run_long_context(&corpus, &all_paths, &llm, &first_case.query).await?;
+                            let first_ver = verify_case(&vault_dir, first_case, &first_ans);
+                            let overflow_err = if first_ans.status == kb_eval_verifier::AnswerStatus::Error {
+                                first_ans.raw_error.clone()
+                            } else {
+                                None
+                            };
+                            let hit1_pct = if first_ans.usage.prompt_tokens > 0 {
+                                first_ans.usage.cached_prompt_tokens as f64 / first_ans.usage.prompt_tokens as f64
+                                    * 100.0
+                            } else {
+                                0.0
+                            };
+                            println!(
+                                "  warmup #1 ({}): prompt={}, cached={} ({:.2}%), completion={}, cost=${:.5}, pass={}",
+                                first_case.id,
+                                first_ans.usage.prompt_tokens,
+                                first_ans.usage.cached_prompt_tokens,
+                                hit1_pct,
+                                first_ans.usage.completion_tokens,
+                                first_cost,
+                                first_ver.verified_pass
+                            );
+                            let first_prompt_tok = first_ans.usage.prompt_tokens;
+                            out_records.push(make_trace(
+                                sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
+                            ));
+
+                            let arch_note = if let Some(ref err_msg) = overflow_err {
+                                format!(
+                                    "Full vault stuffed into 1M-window prompt ({:.2} MiB, ~{} est tokens; API context overflow: {})",
+                                    corpus.len() as f64 / (1024.0 * 1024.0),
+                                    est_tokens,
+                                    err_msg.chars().take(160).collect::<String>()
+                                )
+                            } else {
+                                format!(
+                                    "Full vault stuffed into 1M-window prompt ({:.2} MiB, {} verified prompt tokens, sequential prefix-cached; 0 B persisted, full-vault egress every call)",
+                                    corpus.len() as f64 / (1024.0 * 1024.0),
+                                    first_prompt_tok
+                                )
+                            };
+                            metas.insert(
+                                sys.clone(),
+                                SystemMeta {
+                                    system: sys.clone(),
+                                    model: llm_model.clone(),
+                                    persisted_server_bytes: 0,
+                                    incremental_update_ms: 0,
+                                    architecture_note: arch_note,
+                                },
+                            );
+
+                            if let Some(ref err_msg) = overflow_err {
+                                println!("  [overflow] long-context-1m exceeded API window on warmup #1: {err_msg}");
+                                for (idx, case) in cases.iter().enumerate() {
+                                    let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                    let start_trial = if idx == 0 { 2 } else { 1 };
+                                    for trial in start_trial..=trials {
+                                        let ans = kb_eval_verifier::SystemAnswer {
+                                            status: kb_eval_verifier::AnswerStatus::Error,
+                                            answer_markdown: String::new(),
+                                            citations: Vec::new(),
+                                            retrieved_paths: Vec::new(),
+                                            latency_ms: 0,
+                                            usage: kb_eval_verifier::TokenUsage::default(),
+                                            raw_error: Some(err_msg.clone()),
+                                            trace_id: None,
+                                        };
+                                        let ver = verify_case(&vault_dir, case, &ans);
+                                        out_records.push(make_trace(sys, &llm_model, trial, case, ans, ver, 0.0));
+                                    }
+                                }
+                            } else {
+                                // Run remaining cases strictly sequentially (concurrency = 1) so DeepSeek
+                                // prefix cache remains ~99.9% warm and spend stays minimal.
+                                let mut checked_warmup2 = false;
+                                for (idx, case) in cases.iter().enumerate() {
+                                    let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
+                                    let start_trial = if idx == 0 { 2 } else { 1 };
+                                    for trial in start_trial..=trials {
+                                        let (ans, cost) =
+                                            run_long_context(&corpus, &all_paths, &llm, &case.query).await?;
+                                        let ver = verify_case(&vault_dir, case, &ans);
+                                        let hit_pct = if ans.usage.prompt_tokens > 0 {
+                                            ans.usage.cached_prompt_tokens as f64 / ans.usage.prompt_tokens as f64
+                                                * 100.0
+                                        } else {
+                                            0.0
+                                        };
+                                        if !checked_warmup2 {
+                                            checked_warmup2 = true;
+                                            println!(
+                                                "  warmup #2 ({}): prompt={}, cached={} ({:.2}%), completion={}, cost=${:.5}, pass={}",
+                                                case.id,
+                                                ans.usage.prompt_tokens,
+                                                ans.usage.cached_prompt_tokens,
+                                                hit_pct,
+                                                ans.usage.completion_tokens,
+                                                cost,
+                                                ver.verified_pass
+                                            );
+                                            if ans.usage.prompt_tokens > 200_000 && hit_pct < 75.0 {
+                                                out_records
+                                                    .push(make_trace(sys, &llm_model, trial, case, ans, ver, cost));
+                                                write_jsonl(&trace_path, &out_records)?;
+                                                bail!(
+                                                    "aborting long-context-1m after warmup #2: prefix cache hit rate was {:.1}% (<75%), preventing uncached spend spike",
+                                                    hit_pct
+                                                );
+                                            }
+                                        } else if (idx + 1) % 8 == 0 || idx + 1 == cases.len() {
+                                            println!(
+                                                "  [{}/{}] {}: cached={:.1}%, cost=${:.5}, cum=${:.4}, pass={}",
+                                                idx + 1,
+                                                cases.len(),
+                                                case.id,
+                                                hit_pct,
+                                                cost,
+                                                budget.spent_usd(),
+                                                ver.verified_pass
+                                            );
+                                        }
+                                        out_records.push(make_trace(sys, &llm_model, trial, case, ans, ver, cost));
+                                    }
                                 }
                             }
                         }
@@ -794,6 +1033,7 @@ async fn main() -> Result<()> {
             judge_api_key,
             max_per_system,
             reliability_only,
+            only_systems,
             concurrency,
         } => {
             let max_conc = concurrency.max(1);
@@ -821,7 +1061,22 @@ async fn main() -> Result<()> {
                 other => bail!("unsupported judge provider '{other}' (expected 'agy-run' or 'openai')"),
             });
 
-            let mut judged = Vec::new();
+            let filter_set: Option<std::collections::HashSet<String>> = only_systems.map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            });
+
+            let out_path = traces_dir.join("judge_rubric3.jsonl");
+            let mut judged: Vec<kb_eval_verifier::Rubric3Record> = if let Some(ref only) = filter_set {
+                let mut existing: Vec<kb_eval_verifier::Rubric3Record> = load_jsonl(&out_path)?;
+                existing.retain(|r| !only.contains(&r.system));
+                existing
+            } else {
+                Vec::new()
+            };
             let sem = Arc::new(Semaphore::new(max_conc));
             for entry in fs::read_dir(&traces_dir)? {
                 let path = entry?.path();
@@ -832,12 +1087,18 @@ async fn main() -> Result<()> {
                 if stem == "mutation" || stem == "judge_rubric3" {
                     continue;
                 }
+                if let Some(ref only) = filter_set
+                    && !only.contains(&stem)
+                {
+                    continue;
+                }
                 let recs: Vec<TraceRecord> = load_jsonl(&path)?;
                 let mut candidates: Vec<TraceRecord> = recs
                     .into_iter()
                     .filter(|r| {
                         r.trial == 1
                             && r.answerable
+                            && r.answer.status != kb_eval_verifier::AnswerStatus::Error
                             && !r.verification.detected_abstained
                             && (!reliability_only || r.reliability_slice)
                     })
@@ -909,6 +1170,25 @@ async fn main() -> Result<()> {
 
         Commands::FetchScale { source, out_dir } => fetch_scale::fetch_and_bench_scale(&source, &out_dir),
 
+        Commands::FetchObsidianHelp {
+            out_dir,
+            commit,
+            verify_manifest,
+        } => {
+            let m = fetch_scale::fetch_obsidian_help(&out_dir, commit.as_deref(), verify_manifest)?;
+            println!(
+                "Fetched {} ({} files, {:.2} MiB raw, ~{} est tokens = {:.1}x 1M)",
+                m.dataset,
+                m.vault_file_count,
+                m.raw_vault_bytes as f64 / (1024.0 * 1024.0),
+                m.estimated_prompt_tokens,
+                m.estimated_prompt_tokens as f64 / 1_048_576.0
+            );
+            println!("  commit_sha:        {}", m.commit_sha);
+            println!("  vault_tree_blake3: {}", m.vault_tree_blake3);
+            Ok(())
+        }
+
         Commands::GenerateScaleV2 {
             out_dir,
             verify_manifest,
@@ -953,6 +1233,13 @@ async fn main() -> Result<()> {
 fn ensure_vault_dir_exists(dataset_dir: &Path, vault_dir: &Path) -> Result<()> {
     if !vault_dir.exists() {
         if dataset_dir.join("manifest.json").exists() {
+            if dataset_dir.to_string_lossy().contains("obsidian_help") {
+                bail!(
+                    "vault directory '{}' not found; fetch it first with `kb-eval-bench fetch-obsidian-help --out-dir {} --verify-manifest`",
+                    vault_dir.display(),
+                    dataset_dir.display()
+                );
+            }
             bail!(
                 "vault directory '{}' not found; generate it first with `kb-eval-bench generate-scale-v2 --out-dir {} --verify-manifest`",
                 vault_dir.display(),

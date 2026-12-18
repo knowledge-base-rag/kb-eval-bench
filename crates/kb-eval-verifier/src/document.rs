@@ -26,6 +26,8 @@ pub struct LoadedDocument {
     pub kind: DocKind,
     pub extractable: bool,
     pub lines: Vec<String>,
+    /// Filesystem modification time as Unix seconds (UTC), when available.
+    pub modified_unix_secs: Option<i64>,
 }
 
 impl LoadedDocument {
@@ -111,6 +113,10 @@ pub fn load_vault_document(vault_root: &Path, rel_path: &str) -> Result<LoadedDo
     let bytes = fs::read(&abs_path).with_context(|| format!("failed to read vault file {}", abs_path.display()))?;
     let blake3_hex = blake3::hash(&bytes).to_hex().to_string();
     let byte_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let modified_unix_secs = fs::metadata(&abs_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(system_time_to_unix_secs);
 
     let ext = Path::new(&norm)
         .extension()
@@ -144,7 +150,15 @@ pub fn load_vault_document(vault_root: &Path, rel_path: &str) -> Result<LoadedDo
         kind,
         extractable,
         lines,
+        modified_unix_secs,
     })
+}
+
+fn system_time_to_unix_secs(ts: std::time::SystemTime) -> Option<i64> {
+    match ts.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_secs()).ok(),
+        Err(e) => i64::try_from(e.duration().as_secs()).ok().map(|s| -s),
+    }
 }
 
 fn split_lines_preserving(text: &str) -> Vec<String> {

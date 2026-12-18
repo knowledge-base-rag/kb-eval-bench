@@ -54,7 +54,12 @@ struct BaselineCitation {
     quote: String,
 }
 
-fn parse_baseline_json(raw: &str, retrieved_paths: Vec<String>, latency_ms: u64, usage: TokenUsage) -> SystemAnswer {
+pub(crate) fn parse_baseline_json(
+    raw: &str,
+    retrieved_paths: Vec<String>,
+    latency_ms: u64,
+    usage: TokenUsage,
+) -> SystemAnswer {
     let trimmed = raw.trim();
     let cleaned = trimmed
         .strip_prefix("```json")
@@ -62,7 +67,18 @@ fn parse_baseline_json(raw: &str, retrieved_paths: Vec<String>, latency_ms: u64,
         .map(|s| s.trim().strip_suffix("```").unwrap_or(s).trim())
         .unwrap_or(trimmed);
 
-    match serde_json::from_str::<BaselineJsonReply>(cleaned) {
+    let parsed_res = serde_json::from_str::<BaselineJsonReply>(cleaned).or_else(|first_err| {
+        // Fallback: extract outermost JSON object when a tool-calling model prefixes brief prose.
+        if let (Some(start), Some(end)) = (cleaned.find('{'), cleaned.rfind('}'))
+            && end > start
+        {
+            serde_json::from_str::<BaselineJsonReply>(&cleaned[start..=end])
+        } else {
+            Err(first_err)
+        }
+    });
+
+    match parsed_res {
         Ok(parsed) => {
             let status = match parsed.status.trim().to_ascii_lowercase().as_str() {
                 "grounded" | "answered" => AnswerStatus::Grounded,
@@ -183,8 +199,9 @@ pub fn estimate_prompt_tokens(text: &str) -> usize {
     ((ascii_chars as f64 / 3.8) + (non_ascii_chars as f64 / 1.5)).ceil() as usize
 }
 
-/// Extract a deterministic `YYYY-MM-DD` recency sort key from YAML frontmatter or filename
-/// so `long-context-128k` fairly prioritizes the newest notes when a vault exceeds 128K tokens.
+/// Extract a deterministic `YYYY-MM-DD` recency sort key from YAML frontmatter, filename, or
+/// filesystem `mtime` fallback (ensuring binary PDF/DOCX attachments without YAML frontmatter
+/// are ranked fairly by their modification date rather than dropped to `0000-00-00`).
 #[must_use]
 pub fn extract_doc_recency_key(doc: &LoadedDocument) -> String {
     let mut best = String::new();
@@ -220,7 +237,33 @@ pub fn extract_doc_recency_key(doc: &LoadedDocument) -> String {
     {
         best = d;
     }
+    if best.is_empty()
+        && let Some(secs) = doc.modified_unix_secs
+        && let Some(d) = unix_secs_to_iso_date(secs)
+    {
+        best = d;
+    }
     if best.is_empty() { "0000-00-00".to_owned() } else { best }
+}
+
+/// Convert Unix timestamp (seconds, UTC) to `YYYY-MM-DD` using Howard Hinnant's civil-from-days formula.
+#[must_use]
+pub fn unix_secs_to_iso_date(secs: i64) -> Option<String> {
+    let days = secs.div_euclid(86_400);
+    let z = days.checked_add(719_468)?;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = y + i64::from(m <= 2);
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    Some(format!("{year:04}-{m:02}-{d:02}"))
 }
 
 fn find_iso_date(s: &str) -> Option<String> {
@@ -375,5 +418,46 @@ pub async fn run_long_context(
             ))
         }
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kb_eval_verifier::DocKind;
+
+    #[test]
+    fn recency_key_uses_frontmatter_then_filename_then_mtime_for_binaries() {
+        // 2026-11-18 12:00:00 UTC
+        let nov_2026_secs: i64 = 1_794_998_400; // 2026-11-18
+        assert_eq!(unix_secs_to_iso_date(nov_2026_secs).as_deref(), Some("2026-11-18"));
+
+        let pdf_doc = LoadedDocument {
+            rel_path: "docs/soc2_2026_executive_report.pdf".to_owned(),
+            blake3_hex: String::new(),
+            byte_len: 1024,
+            kind: DocKind::Pdf,
+            extractable: true,
+            lines: vec!["--- Page 1 ---".to_owned(), "SOC 2 Report".to_owned()],
+            modified_unix_secs: Some(nov_2026_secs),
+        };
+        assert_eq!(extract_doc_recency_key(&pdf_doc), "2026-11-18");
+
+        let md_doc = LoadedDocument {
+            rel_path: "policies/old.md".to_owned(),
+            blake3_hex: String::new(),
+            byte_len: 128,
+            kind: DocKind::Markdown,
+            extractable: true,
+            lines: vec![
+                "---".to_owned(),
+                "updated: 2024-03-10".to_owned(),
+                "---".to_owned(),
+                "# Old Policy".to_owned(),
+            ],
+            modified_unix_secs: Some(nov_2026_secs),
+        };
+        // Frontmatter takes precedence over OS mtime
+        assert_eq!(extract_doc_recency_key(&md_doc), "2024-03-10");
     }
 }

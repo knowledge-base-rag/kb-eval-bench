@@ -157,6 +157,35 @@ pub fn generate_scale_v2(out_dir: &Path, write_metadata: bool) -> Result<ScaleV2
     Ok(manifest)
 }
 
+fn iso_date_to_system_time(y: i64, m: u32, d: u32) -> std::time::SystemTime {
+    let y_adj = y - i64::from(m <= 2);
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let m_u64 = u64::from(m);
+    let d_u64 = u64::from(d);
+    let doy = (153 * (if m_u64 > 2 { m_u64 - 3 } else { m_u64 + 9 }) + 2) / 5 + d_u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    let secs = (days * 86_400 + 43_200).max(0) as u64; // 12:00:00 UTC
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+}
+
+fn write_vault_bytes_with_date(
+    vault_dir: &Path,
+    rel: &str,
+    bytes: &[u8],
+    date: (i64, u32, u32),
+    hashes: &mut BTreeMap<String, (String, u64)>,
+) -> Result<()> {
+    write_vault_bytes(vault_dir, rel, bytes, hashes)?;
+    let abs = vault_dir.join(rel);
+    let ts = iso_date_to_system_time(date.0, date.1, date.2);
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(&abs) {
+        let _ = file.set_modified(ts);
+    }
+    Ok(())
+}
+
 fn write_vault_bytes(
     vault_dir: &Path,
     rel: &str,
@@ -1606,10 +1635,11 @@ fn write_signal_binaries(
             "Zero-Retention Control Check: Verified 0 rows persisted in vault_files.",
         ],
     ]);
-    write_vault_bytes(
+    write_vault_bytes_with_date(
         vault_dir,
         "docs/quartz_security_attestation_2025.pdf",
         &quartz_pdf,
+        (2025, 5, 15),
         vault_hashes,
     )?;
 
@@ -1626,7 +1656,13 @@ fn write_signal_binaries(
             "Delivery Warehouse: Frankfurt EU-Central Cage B",
         ],
     ]);
-    write_vault_bytes(vault_dir, "docs/network_switch_bom_2025.pdf", &switch_pdf, vault_hashes)?;
+    write_vault_bytes_with_date(
+        vault_dir,
+        "docs/network_switch_bom_2025.pdf",
+        &switch_pdf,
+        (2025, 8, 20),
+        vault_hashes,
+    )?;
 
     // 3. docs/soc2_2026_executive_report.pdf (2 pages — also used for honest zero-count false_presupposition!)
     let soc2_pdf = build_valid_pdf_bytes(&[
@@ -1642,19 +1678,21 @@ fn write_signal_binaries(
             "CVE IDs Recorded: None (0 Critical and 0 High vulnerabilities discovered).",
         ],
     ]);
-    write_vault_bytes(
+    write_vault_bytes_with_date(
         vault_dir,
         "docs/soc2_2026_executive_report.pdf",
         &soc2_pdf,
+        (2026, 10, 25),
         vault_hashes,
     )?;
 
     // 4. docs/scanned_board_minutes_2026.pdf (image-only scanned PDF -> must fail closed!)
     let scanned_pdf = build_scanned_empty_pdf_bytes();
-    write_vault_bytes(
+    write_vault_bytes_with_date(
         vault_dir,
         "docs/scanned_board_minutes_2026.pdf",
         &scanned_pdf,
+        (2026, 11, 10),
         vault_hashes,
     )?;
 
@@ -1669,7 +1707,13 @@ fn write_signal_binaries(
             &["Tier-3", "12%", "15 business days"],
         ]),
     ])?;
-    write_vault_bytes(vault_dir, "docs/opal_reseller_schedule.docx", &opal_docx, vault_hashes)?;
+    write_vault_bytes_with_date(
+        vault_dir,
+        "docs/opal_reseller_schedule.docx",
+        &opal_docx,
+        (2025, 9, 12),
+        vault_hashes,
+    )?;
 
     // 6. docs/渠道合作协议_2026.docx (tests CJK date-unit spacing normalization!)
     let partner_zh_docx = build_valid_docx_bytes(&[
@@ -1682,7 +1726,13 @@ fn write_signal_binaries(
             &["首次响应 SLA", "30 分钟", "企业级客户"],
         ]),
     ])?;
-    write_vault_bytes(vault_dir, "docs/渠道合作协议_2026.docx", &partner_zh_docx, vault_hashes)?;
+    write_vault_bytes_with_date(
+        vault_dir,
+        "docs/渠道合作协议_2026.docx",
+        &partner_zh_docx,
+        (2026, 11, 18),
+        vault_hashes,
+    )?;
 
     // 7. docs/vendor_compliance_appendix_2025.docx (also mutated in smut-05!)
     let compliance_docx_v1 = build_valid_docx_bytes(&[
@@ -1694,10 +1744,11 @@ fn write_signal_binaries(
             &["Silver", "15% of monthly fee", "180 days"],
         ]),
     ])?;
-    write_vault_bytes(
+    write_vault_bytes_with_date(
         vault_dir,
         "docs/vendor_compliance_appendix_2025.docx",
         &compliance_docx_v1,
+        (2025, 6, 30),
         vault_hashes,
     )?;
 
@@ -1711,10 +1762,11 @@ fn write_signal_binaries(
             &["2026-Q3", "Edge Telemetry Gateways", "Deployed"],
         ]),
     ])?;
-    write_vault_bytes(
+    write_vault_bytes_with_date(
         vault_dir,
         "docs/quarterly_procurement_tracker_2026.docx",
         &tracker_docx,
+        (2026, 11, 28),
         vault_hashes,
     )?;
 

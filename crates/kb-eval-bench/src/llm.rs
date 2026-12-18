@@ -64,6 +64,21 @@ pub struct ChatCompletion {
     pub cost_usd: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolChatCompletion {
+    pub content: Option<String>,
+    pub tool_calls: Vec<ToolCall>,
+    pub usage: TokenUsage,
+    pub cost_usd: f64,
+}
+
 #[derive(Serialize)]
 struct ChatMessage<'a> {
     role: &'a str,
@@ -86,6 +101,22 @@ struct ChatChoice {
 struct ChatChoiceMessage {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<RawToolCall>>,
+}
+
+#[derive(Deserialize)]
+struct RawToolCall {
+    #[serde(default)]
+    id: String,
+    function: RawToolFunction,
+}
+
+#[derive(Deserialize)]
+struct RawToolFunction {
+    name: String,
+    #[serde(default)]
+    arguments: String,
 }
 
 /// OpenAI-compatible Chat Completions client (DeepSeek, OpenAI, vLLM, etc.).
@@ -109,7 +140,7 @@ impl LlmClient {
     pub fn new(cfg: LlmConfig, budget: BudgetGuard) -> Result<Self> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(120))
+            .timeout(Duration::from_secs(180))
             .build()
             .context("failed to build LLM HTTP client")?;
         Ok(Self { http, cfg, budget })
@@ -190,6 +221,104 @@ impl LlmClient {
         }
 
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("LLM request failed after retries")))
+    }
+
+    /// OpenAI-compatible Chat Completions with optional function-calling tools for multi-step
+    /// agentic baselines (`agentic-open`).
+    pub async fn complete_with_tools(
+        &self,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+        force_json: bool,
+    ) -> Result<ToolChatCompletion> {
+        self.budget.check_before_call()?;
+
+        let base = self.cfg.base_url.trim_end_matches('/');
+        let url = if base.ends_with("/chat/completions") {
+            base.to_owned()
+        } else {
+            format!("{base}/chat/completions")
+        };
+
+        let mut payload = json!({
+            "model": self.cfg.model,
+            "temperature": 0.0,
+            "messages": messages,
+        });
+        if let Some(t) = tools
+            && !t.is_empty()
+        {
+            payload["tools"] = Value::Array(t.to_vec());
+            payload["tool_choice"] = Value::String("auto".to_owned());
+        }
+        if force_json {
+            payload["response_format"] = json!({ "type": "json_object" });
+        }
+
+        let mut last_err = None;
+        for attempt in 0..3u32 {
+            let resp = self
+                .http
+                .post(&url)
+                .bearer_auth(&self.cfg.api_key)
+                .json(&payload)
+                .send()
+                .await;
+
+            match resp {
+                Ok(r) if r.status().is_success() => {
+                    let parsed: ChatResponse = r.json().await.context("invalid JSON response from LLM endpoint")?;
+                    let first = parsed.choices.into_iter().next();
+                    let (content, tool_calls) = match first {
+                        Some(choice) => {
+                            let calls = choice
+                                .message
+                                .tool_calls
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|tc| ToolCall {
+                                    id: tc.id,
+                                    name: tc.function.name,
+                                    arguments: tc.function.arguments,
+                                })
+                                .collect();
+                            (choice.message.content, calls)
+                        }
+                        None => (None, Vec::new()),
+                    };
+                    let usage = parse_usage(&parsed.usage);
+                    let cost_usd = estimate_cost_usd(&self.cfg.model, usage);
+                    self.budget.record_cost(cost_usd);
+                    return Ok(ToolChatCompletion {
+                        content,
+                        tool_calls,
+                        usage,
+                        cost_usd,
+                    });
+                }
+                Ok(r) => {
+                    let status = r.status();
+                    let body = r.text().await.unwrap_or_default();
+                    let snippet: String = body.chars().take(300).collect();
+                    if (status.as_u16() == 429 || status.is_server_error()) && attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(800 * u64::from(attempt + 1))).await;
+                        last_err = Some(anyhow::anyhow!("HTTP {status}: {snippet}"));
+                        continue;
+                    }
+                    bail!("LLM tool request failed with HTTP {status}: {snippet}");
+                }
+                Err(err) => {
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(800 * u64::from(attempt + 1))).await;
+                        last_err = Some(err.into());
+                        continue;
+                    }
+                    return Err(err).context("LLM tool network request failed");
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("LLM tool request failed after retries")))
     }
 }
 

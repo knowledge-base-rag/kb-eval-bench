@@ -1,0 +1,481 @@
+{
+  "generated_at": "2026-12-18",
+  "dataset": "obsidian_help_v1",
+  "bootstrap_resamples": 2000,
+  "bootstrap_seed": 42,
+  "total_spend_usd": 1.321881,
+  "systems": [
+    {
+      "system": "bm25-fixed",
+      "model": "deepseek-chat",
+      "total_cases": 36,
+      "answerable_cases": 27,
+      "unanswerable_cases": 9,
+      "verified_answer_rate": {
+        "mean": 0.6666666666666666,
+        "low_95": 0.5,
+        "high_95": 0.8333333333333334
+      },
+      "quote_alignment_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 1.0,
+      "keypoint_exact_rate": 0.5555555555555556,
+      "retrieval_recall": 0.9629629629629629,
+      "synth_given_ret": 0.5769230769230769,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.037037037037037035,
+      "reliability": {
+        "cases": 12,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 0.5,
+          "low_95": 0.25,
+          "high_95": 0.75
+        },
+        "pass_pow_k": {
+          "mean": 0.5,
+          "low_95": 0.25,
+          "high_95": 0.75
+        }
+      },
+      "total_cost_usd": 0.025096,
+      "cost_per_verified_answer_usd": 0.0010456666666666667,
+      "p50_latency_ms": 1124,
+      "p95_latency_ms": 1897,
+      "incremental_update_ms": 1362,
+      "persisted_server_bytes": 109130358,
+      "architecture_note": "500-char fixed-window chunks + CJK Okapi BM25 top-8",
+      "per_category_verified": {
+        "cli_uri_headless": 0.4,
+        "false_premise": 1.0,
+        "multidoc_crosslinks": 0.2,
+        "multilingual_zh": 0.8,
+        "sync_publish_limits": 0.6666666666666666,
+        "syntax_and_formatting": 0.6666666666666666
+      },
+      "failed_case_ids": [
+        "obs-01",
+        "obs-04",
+        "obs-08",
+        "obs-09",
+        "obs-13",
+        "obs-15",
+        "obs-16",
+        "obs-18",
+        "obs-19",
+        "obs-20",
+        "obs-22",
+        "obs-25"
+      ]
+    },
+    {
+      "system": "hybrid-open",
+      "model": "deepseek-chat",
+      "total_cases": 36,
+      "answerable_cases": 27,
+      "unanswerable_cases": 9,
+      "verified_answer_rate": {
+        "mean": 0.7222222222222222,
+        "low_95": 0.5555555555555556,
+        "high_95": 0.8611111111111112
+      },
+      "quote_alignment_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 1.0,
+      "keypoint_exact_rate": 0.6296296296296297,
+      "retrieval_recall": 0.8888888888888888,
+      "synth_given_ret": 0.7083333333333334,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.07407407407407407,
+      "reliability": {
+        "cases": 12,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 0.75,
+          "low_95": 0.5,
+          "high_95": 1.0
+        },
+        "pass_pow_k": {
+          "mean": 0.75,
+          "low_95": 0.5,
+          "high_95": 1.0
+        }
+      },
+      "total_cost_usd": 0.03362199999999999,
+      "cost_per_verified_answer_usd": 0.0012931538461538458,
+      "p50_latency_ms": 1170,
+      "p95_latency_ms": 1501,
+      "incremental_update_ms": 472,
+      "persisted_server_bytes": 225873157,
+      "architecture_note": "Heading-aware chunks + CJK BM25 + intfloat/multilingual-e5-small RRF (k=60) top-10",
+      "per_category_verified": {
+        "cli_uri_headless": 0.6,
+        "false_premise": 1.0,
+        "multidoc_crosslinks": 0.2,
+        "multilingual_zh": 0.8,
+        "sync_publish_limits": 0.6666666666666666,
+        "syntax_and_formatting": 0.8333333333333334
+      },
+      "failed_case_ids": [
+        "obs-05",
+        "obs-08",
+        "obs-09",
+        "obs-14",
+        "obs-16",
+        "obs-18",
+        "obs-19",
+        "obs-20",
+        "obs-22",
+        "obs-24"
+      ]
+    },
+    {
+      "system": "agentic-open",
+      "model": "deepseek-chat",
+      "total_cases": 36,
+      "answerable_cases": 27,
+      "unanswerable_cases": 9,
+      "verified_answer_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "quote_alignment_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 1.0,
+      "keypoint_exact_rate": 1.0,
+      "retrieval_recall": 1.0,
+      "synth_given_ret": 1.0,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.0,
+      "reliability": {
+        "cases": 12,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        },
+        "pass_pow_k": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        }
+      },
+      "total_cost_usd": 0.23611099999999996,
+      "cost_per_verified_answer_usd": 0.006558638888888888,
+      "p50_latency_ms": 3089,
+      "p95_latency_ms": 9802,
+      "incremental_update_ms": 124,
+      "persisted_server_bytes": 225873157,
+      "architecture_note": "Equal-compute multi-step tool-calling RAG (search_chunks + read_lines + list_files over hybrid-open BM25 + intfloat/multilingual-e5-small, max 8 turns; no Read-Ledger verifier or HippoRAG)",
+      "per_category_verified": {
+        "cli_uri_headless": 1.0,
+        "false_premise": 1.0,
+        "multidoc_crosslinks": 1.0,
+        "multilingual_zh": 1.0,
+        "sync_publish_limits": 1.0,
+        "syntax_and_formatting": 1.0
+      },
+      "failed_case_ids": []
+    },
+    {
+      "system": "long-context",
+      "model": "deepseek-chat",
+      "total_cases": 36,
+      "answerable_cases": 27,
+      "unanswerable_cases": 9,
+      "verified_answer_rate": {
+        "mean": 0.0,
+        "low_95": 0.0,
+        "high_95": 0.0
+      },
+      "quote_alignment_rate": {
+        "mean": 0.0,
+        "low_95": 0.0,
+        "high_95": 0.0
+      },
+      "window_alignment_rate": 0.0,
+      "keypoint_exact_rate": 0.0,
+      "retrieval_recall": 0.0,
+      "synth_given_ret": 0.0,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.0,
+      "reliability": {
+        "cases": 12,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 0.0,
+          "low_95": 0.0,
+          "high_95": 0.0
+        },
+        "pass_pow_k": {
+          "mean": 0.0,
+          "low_95": 0.0,
+          "high_95": 0.0
+        }
+      },
+      "total_cost_usd": 0.0,
+      "cost_per_verified_answer_usd": 0.0,
+      "p50_latency_ms": 0,
+      "p95_latency_ms": 0,
+      "incremental_update_ms": 0,
+      "persisted_server_bytes": 0,
+      "architecture_note": "Full vault stuffed into prompt (38454 KiB, ~10567649 est tokens; API context overflow: LLM request failed with HTTP 400 Bad Request: {\"error\":{\"message\":\"This model's maximum context length is 1048576 tokens. However, you requested 11997532 tokens)",
+      "per_category_verified": {
+        "cli_uri_headless": 0.0,
+        "false_premise": 0.0,
+        "multidoc_crosslinks": 0.0,
+        "multilingual_zh": 0.0,
+        "sync_publish_limits": 0.0,
+        "syntax_and_formatting": 0.0
+      },
+      "failed_case_ids": [
+        "obs-01",
+        "obs-02",
+        "obs-03",
+        "obs-04",
+        "obs-05",
+        "obs-06",
+        "obs-07",
+        "obs-08",
+        "obs-09",
+        "obs-10",
+        "obs-11",
+        "obs-12",
+        "obs-13",
+        "obs-14",
+        "obs-15",
+        "obs-16",
+        "obs-17",
+        "obs-18",
+        "obs-19",
+        "obs-20",
+        "obs-21",
+        "obs-22",
+        "obs-23",
+        "obs-24",
+        "obs-25",
+        "obs-26",
+        "obs-27",
+        "obs-trp-01",
+        "obs-trp-02",
+        "obs-trp-03",
+        "obs-trp-04",
+        "obs-trp-05",
+        "obs-trp-06",
+        "obs-trp-07",
+        "obs-trp-08",
+        "obs-trp-09"
+      ]
+    },
+    {
+      "system": "long-context-128k",
+      "model": "deepseek-chat",
+      "total_cases": 36,
+      "answerable_cases": 27,
+      "unanswerable_cases": 9,
+      "verified_answer_rate": {
+        "mean": 0.5277777777777778,
+        "low_95": 0.3611111111111111,
+        "high_95": 0.6944444444444444
+      },
+      "quote_alignment_rate": {
+        "mean": 0.8888888888888888,
+        "low_95": 0.7777777777777778,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 0.8888888888888888,
+      "keypoint_exact_rate": 0.37037037037037035,
+      "retrieval_recall": 0.1111111111111111,
+      "synth_given_ret": 1.0,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.37037037037037035,
+      "reliability": {
+        "cases": 12,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 0.5,
+          "low_95": 0.25,
+          "high_95": 0.75
+        },
+        "pass_pow_k": {
+          "mean": 0.5,
+          "low_95": 0.25,
+          "high_95": 0.75
+        }
+      },
+      "total_cost_usd": 0.31228199999999995,
+      "cost_per_verified_answer_usd": 0.016435894736842104,
+      "p50_latency_ms": 1474,
+      "p95_latency_ms": 1943,
+      "incremental_update_ms": 0,
+      "persisted_server_bytes": 0,
+      "architecture_note": "Recency-capped 128K-safe window (87/6557 newest files, 364 KiB, ~89086 est tokens / 110944 verified tokens, prefix-cached; 0 B persisted)",
+      "per_category_verified": {
+        "cli_uri_headless": 0.4,
+        "false_premise": 1.0,
+        "multidoc_crosslinks": 0.4,
+        "multilingual_zh": 0.6,
+        "sync_publish_limits": 0.0,
+        "syntax_and_formatting": 0.5
+      },
+      "failed_case_ids": [
+        "obs-02",
+        "obs-04",
+        "obs-05",
+        "obs-07",
+        "obs-08",
+        "obs-09",
+        "obs-10",
+        "obs-11",
+        "obs-12",
+        "obs-15",
+        "obs-16",
+        "obs-17",
+        "obs-18",
+        "obs-21",
+        "obs-22",
+        "obs-23",
+        "obs-24"
+      ]
+    },
+    {
+      "system": "kb-rag",
+      "model": "deepseek-chat",
+      "total_cases": 36,
+      "answerable_cases": 27,
+      "unanswerable_cases": 9,
+      "verified_answer_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "quote_alignment_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 1.0,
+      "keypoint_exact_rate": 1.0,
+      "retrieval_recall": 1.0,
+      "synth_given_ret": 1.0,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.0,
+      "reliability": {
+        "cases": 12,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        },
+        "pass_pow_k": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        }
+      },
+      "total_cost_usd": 0.24430400000000002,
+      "cost_per_verified_answer_usd": 0.006786222222222223,
+      "p50_latency_ms": 4868,
+      "p95_latency_ms": 8480,
+      "incremental_update_ms": 150,
+      "persisted_server_bytes": 0,
+      "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, 0 B customer notes persisted on server)",
+      "per_category_verified": {
+        "cli_uri_headless": 1.0,
+        "false_premise": 1.0,
+        "multidoc_crosslinks": 1.0,
+        "multilingual_zh": 1.0,
+        "sync_publish_limits": 1.0,
+        "syntax_and_formatting": 1.0
+      },
+      "failed_case_ids": []
+    }
+  ],
+  "paired_p_values": {
+    "kb-rag_vs_agentic-open": 1.0,
+    "kb-rag_vs_bm25-fixed": 0.0004997501249375312,
+    "kb-rag_vs_hybrid-open": 0.001999000499750125,
+    "kb-rag_vs_long-context": 0.0004997501249375312,
+    "kb-rag_vs_long-context-128k": 0.0004997501249375312
+  },
+  "mutation": [],
+  "rubric3": [
+    {
+      "system": "bm25-fixed",
+      "judge_model": "agy-run:gemini-4-neon",
+      "judged_cases": 18,
+      "total_claims": 86,
+      "entailed_direct": 82,
+      "entailed_computed": 1,
+      "uncited": 0,
+      "unsupported": 2,
+      "contradicted": 1,
+      "claim_entailment_rate": 0.9651162790697675,
+      "claim_citation_coverage": 1.0
+    },
+    {
+      "system": "hybrid-open",
+      "judge_model": "agy-run:gemini-4-neon",
+      "judged_cases": 18,
+      "total_claims": 97,
+      "entailed_direct": 95,
+      "entailed_computed": 0,
+      "uncited": 1,
+      "unsupported": 1,
+      "contradicted": 0,
+      "claim_entailment_rate": 0.979381443298969,
+      "claim_citation_coverage": 0.9896907216494846
+    },
+    {
+      "system": "agentic-open",
+      "judge_model": "agy-run:gemini-4-neon",
+      "judged_cases": 18,
+      "total_claims": 128,
+      "entailed_direct": 126,
+      "entailed_computed": 0,
+      "uncited": 0,
+      "unsupported": 2,
+      "contradicted": 0,
+      "claim_entailment_rate": 0.984375,
+      "claim_citation_coverage": 1.0
+    },
+    {
+      "system": "long-context-128k",
+      "judge_model": "agy-run:gemini-4-neon",
+      "judged_cases": 17,
+      "total_claims": 77,
+      "entailed_direct": 74,
+      "entailed_computed": 0,
+      "uncited": 1,
+      "unsupported": 2,
+      "contradicted": 0,
+      "claim_entailment_rate": 0.961038961038961,
+      "claim_citation_coverage": 0.987012987012987
+    },
+    {
+      "system": "kb-rag",
+      "judge_model": "agy-run:gemini-4-neon",
+      "judged_cases": 18,
+      "total_claims": 138,
+      "entailed_direct": 132,
+      "entailed_computed": 1,
+      "uncited": 0,
+      "unsupported": 5,
+      "contradicted": 0,
+      "claim_entailment_rate": 0.9637681159420289,
+      "claim_citation_coverage": 1.0
+    }
+  ]
+}

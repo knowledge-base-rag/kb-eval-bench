@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -51,7 +53,7 @@ impl EmbeddingClient {
     pub fn new(cfg: EmbeddingConfig) -> Result<Self> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(180))
             .build()
             .context("failed to build embedding HTTP client")?;
         Ok(Self { http, cfg })
@@ -60,7 +62,8 @@ impl EmbeddingClient {
     pub async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         let is_e5 = is_e5_model(&self.cfg.model);
         let mut all = Vec::with_capacity(texts.len());
-        for batch in texts.chunks(32) {
+        let total = texts.len();
+        for (batch_idx, batch) in texts.chunks(256).enumerate() {
             let input: Vec<String> = batch
                 .iter()
                 .map(|t| {
@@ -73,6 +76,9 @@ impl EmbeddingClient {
                 .collect();
             let vecs = self.embed_batch(input).await?;
             all.extend(vecs);
+            if total > 2000 && (all.len() == total || (batch_idx + 1) % 20 == 0) {
+                println!("  [embed] {}/{} chunks embedded...", all.len(), total);
+            }
         }
         Ok(all)
     }
@@ -151,28 +157,53 @@ pub struct HybridIndex {
 
 impl HybridIndex {
     pub async fn build(chunks: Vec<Chunk>, client: Option<&EmbeddingClient>, model_id: &str) -> Result<Self> {
-        let passage_texts: Vec<String> = chunks
-            .iter()
-            .map(|c| {
-                if c.heading_breadcrumb.is_empty() {
-                    format!("{}\n{}", c.rel_path, c.text)
-                } else {
-                    format!("{} | {}\n{}", c.rel_path, c.heading_breadcrumb, c.text)
-                }
-            })
-            .collect();
+        Self::build_with_cache(chunks, client, model_id, None).await
+    }
+
+    pub async fn build_with_cache(
+        chunks: Vec<Chunk>,
+        client: Option<&EmbeddingClient>,
+        model_id: &str,
+        cache_dir: Option<&Path>,
+    ) -> Result<Self> {
+        let cache_key = compute_embed_cache_key(&chunks, model_id);
+        let cache_path = cache_dir.map(|dir| dir.join(format!("embed_cache_{cache_key}.bin")));
 
         let vectors = match client {
-            Some(cli) if !passage_texts.is_empty() => {
-                let vecs = cli.embed_passages(&passage_texts).await?;
-                if vecs.len() != chunks.len() {
-                    bail!(
-                        "embedding server returned {} vectors for {} chunks",
-                        vecs.len(),
-                        chunks.len()
+            Some(cli) if !chunks.is_empty() => {
+                if let Some(ref p) = cache_path
+                    && let Some(cached) = try_load_embed_cache(p, chunks.len())
+                {
+                    println!(
+                        "  [embed-cache] Loaded {} cached vectors from {}",
+                        cached.len(),
+                        p.display()
                     );
+                    cached
+                } else {
+                    let passage_texts: Vec<String> = chunks
+                        .iter()
+                        .map(|c| {
+                            if c.heading_breadcrumb.is_empty() {
+                                format!("{}\n{}", c.rel_path, c.text)
+                            } else {
+                                format!("{} | {}\n{}", c.rel_path, c.heading_breadcrumb, c.text)
+                            }
+                        })
+                        .collect();
+                    let vecs = cli.embed_passages(&passage_texts).await?;
+                    if vecs.len() != chunks.len() {
+                        bail!(
+                            "embedding server returned {} vectors for {} chunks",
+                            vecs.len(),
+                            chunks.len()
+                        );
+                    }
+                    if let Some(ref p) = cache_path {
+                        let _ = save_embed_cache(p, &vecs);
+                    }
+                    vecs
                 }
-                vecs
             }
             _ => Vec::new(),
         };
@@ -247,6 +278,72 @@ impl HybridIndex {
         }
         Ok(selected)
     }
+}
+
+fn compute_embed_cache_key(chunks: &[Chunk], model_id: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(model_id.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(&(chunks.len() as u64).to_le_bytes());
+    for c in chunks {
+        hasher.update(c.rel_path.as_bytes());
+        hasher.update(b":");
+        hasher.update(&c.start_line.to_le_bytes());
+        hasher.update(&c.end_line.to_le_bytes());
+        hasher.update(c.source_blake3.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher.finalize().to_hex()[..16].to_owned()
+}
+
+fn try_load_embed_cache(path: &Path, expected_count: usize) -> Option<Vec<Vec<f32>>> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < 8 {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
+    let dims = u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize;
+    if count != expected_count || dims == 0 {
+        return None;
+    }
+    let expected_bytes = 8usize.checked_add(count.checked_mul(dims)?.checked_mul(4)?)?;
+    if bytes.len() != expected_bytes {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut cursor = 8usize;
+    for _ in 0..count {
+        let mut v = Vec::with_capacity(dims);
+        for _ in 0..dims {
+            v.push(f32::from_le_bytes(bytes[cursor..cursor + 4].try_into().ok()?));
+            cursor += 4;
+        }
+        out.push(v);
+    }
+    Some(out)
+}
+
+fn save_embed_cache(path: &Path, vecs: &[Vec<f32>]) -> Result<()> {
+    let Some(first) = vecs.first() else {
+        return Ok(());
+    };
+    let count = u32::try_from(vecs.len()).context("too many vectors for cache")?;
+    let dims = u32::try_from(first.len()).context("too many dims for cache")?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut buf = Vec::with_capacity(8 + vecs.len() * first.len() * 4);
+    buf.extend_from_slice(&count.to_le_bytes());
+    buf.extend_from_slice(&dims.to_le_bytes());
+    for v in vecs {
+        for &x in v {
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    let tmp = path.with_extension("bin.tmp");
+    fs::write(&tmp, &buf)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 #[cfg(test)]
