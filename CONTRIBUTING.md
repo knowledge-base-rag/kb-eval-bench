@@ -48,7 +48,7 @@ cargo deny --all-features check
 1. Fork the repository and create a branch from `main`.
 2. Keep commits focused and include tests for verifier, statistical, or parser changes.
 3. Run all five verification commands above before opening a PR.
-4. Fill out the pull request template completely. All required CI checks (`Check (ubuntu-latest)`, `Check (macos-15)`, `Check (windows-latest)`, and `Supply Chain (cargo-deny)`) must pass before merge.
+4. Fill out the pull request template completely. All CI checks (`Check (ubuntu-latest)`, `Check (windows-latest)`, and `Supply Chain (cargo-deny)`) must pass before merge.
 
 ## Licensing
 
