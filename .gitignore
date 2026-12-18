@@ -9,3 +9,4 @@ __pycache__/
 .venv/
 /datasets/scale_kb_v2/vault/
 /datasets/scale_kb_v2/mutations/
+/datasets/obsidian_help_v1/vault/

@@ -89,7 +89,7 @@ pub fn load_vault_documents(vault_root: &Path) -> Result<Vec<LoadedDocument>> {
     Ok(docs)
 }
 
-fn is_ignored_vault_path(rel_path: &str) -> bool {
+pub(crate) fn is_ignored_vault_path(rel_path: &str) -> bool {
     rel_path
         .split('/')
         .any(|seg| seg.starts_with('.') || seg == "_staging" || seg == "node_modules" || seg == "target")

@@ -693,8 +693,8 @@ pub fn verify_case(vault_root: &Path, case: &EvalCase, answer: &SystemAnswer) ->
         .cloned()
         .collect();
 
-    let false_answer = !case.answerable && !detected_abstained;
-    let false_refusal = case.answerable && detected_abstained;
+    let false_answer = answer.status != AnswerStatus::Error && !case.answerable && !detected_abstained;
+    let false_refusal = answer.status != AnswerStatus::Error && case.answerable && detected_abstained;
 
     let answer_correct_ignoring_citations = if case.answerable {
         !detected_abstained && keypoints_passed && forbidden_hits.is_empty()

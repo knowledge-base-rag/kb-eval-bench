@@ -4,17 +4,15 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-APACHE)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 
-**An open-source, deterministic-first, black-box citation-verification & personal knowledge-base RAG benchmark (pure Rust, `MIT OR Apache-2.0`, `v0.2.0`).**
+**An open-source, deterministic-first, black-box citation-verification & personal knowledge-base RAG benchmark (pure Rust, `MIT OR Apache-2.0`, `v0.3.0`).**
 
-`kb-eval-bench` evaluates any personal-KB RAG pipeline or MCP server against **fair, non-strawman open baselines** on the exact same LLM (`deepseek-chat`, `temperature = 0.0`), leading with **`$0` deterministic on-disk verifiers** (exact line/quote alignment against raw files on disk, boundary-aware numeric/keypoint checks with CJK spacing normalization, False Answer Rate vs. False Refusal Rate, and Live Vault Mutation stale-fact detection) and reporting cross-family atomic claim entailment (RAGChecker / GaRAGe Rubric #3) in a clearly separated secondary table.
+`kb-eval-bench` evaluates any personal-KB RAG pipeline or MCP server against **fair, non-strawman open baselines** on the exact same LLM (`deepseek-chat`, `temperature = 0.0`) — including single-shot chunked RAG (`bm25-fixed`, `hybrid-open`), **equal-compute multi-step open agentic RAG** (`agentic-open`), **honest 1M-window full-vault stuffing** (`long-context-1m`), and recency-capped `long-context-128k` (with binary `mtime` fallback) — across **two synthetic diagnostic tracks** (`83` notes & `1,240` notes) and **one external real-world `6,557`-note (`12.0M`-token) public corpus** (`obsidian_help_v1`, zero author-written distractors).
 
-> **Strict Open-Source & Zero-Proprietary Split:** This repository contains **only** neutral open-source verifier code (`crates/kb-eval-verifier`), fair open baselines (`bm25-fixed`, `hybrid-open`, `long-context`, `long-context-128k`), a generic black-box HTTP/MCP adapter (`configs/*.example.json`), and sanitized 100% synthetic datasets (`datasets/personal_kb_v1` [immutable `v0.1.0`] and `datasets/scale_kb_v2` [`v0.2.0`, deterministic pure-Rust generator]). Zero proprietary server/orchestrator code and zero private user data exist in this repository.
+> **Strict Open-Source & Zero-Proprietary Split:** This repository contains **only** neutral open-source verifier code (`crates/kb-eval-verifier`), fair open baselines (`bm25-fixed`, `hybrid-open`, `agentic-open`, `long-context`, `long-context-1m`, `long-context-128k`), a generic black-box HTTP/MCP adapter (`configs/*.example.json`), synthetic diagnostic suites (`datasets/personal_kb_v1` [immutable `v0.1.0`] and `datasets/scale_kb_v2`), and the pinned public `datasets/obsidian_help_v1` real-world track. Zero proprietary server/orchestrator code and zero private user data exist in this repository.
 
 ---
 
 ## 3-Second `$0` Quickstart (No API Keys Required)
-
-Verify the deterministic on-disk citation verifier, false-premise deflection detector, PDF/DOCX extractor, live BLAKE3 stale-source detector, and seeded bootstrap statistics engine in under 1 second:
 
 ```bash
 git clone https://github.com/knowledge-base-rag/kb-eval-bench.git
@@ -22,126 +20,129 @@ cd kb-eval-bench
 cargo run -p kb-eval-bench -- --offline-demo
 ```
 
-Regenerate the `1,240`-file `scale_kb_v2` corpus locally in `< 250 ms` (zero Python) and verify its exact BLAKE3 manifest hashes:
+Materialize the deterministic `1,240`-file synthetic vault (`< 250 ms`) or fetch the pinned `6,557`-file real-world `obsidianmd/obsidian-help` corpus (`commit 50c20c5bae84`):
 
 ```bash
-cargo run --release -p kb-eval-bench -- generate-scale-v2 \
-  --out-dir datasets/scale_kb_v2 \
-  --verify-manifest
+cargo run --release -p kb-eval-bench -- generate-scale-v2 --out-dir datasets/scale_kb_v2 --verify-manifest
+cargo run --release -p kb-eval-bench -- fetch-obsidian-help --out-dir datasets/obsidian_help_v1 --verify-manifest
 ```
 
 ---
 
-## Small Vault (`83` Notes, `v0.1.0`) vs. Large Vault (`1,240` Notes, `v0.2.0`) Crossover
+## 3-Tier Honest Benchmark Summary (`v0.3.0`)
 
-All tracks run on the exact same LLM (`deepseek-chat`, `temp = 0.0`) with `$0` local `intfloat/multilingual-e5-small` embeddings and `$0` deterministic on-disk verifiers. Full tables, paired bootstrap `p`-values, `pass^3` reliability, per-axis breakdowns, secondary cross-family Rubric #3 claim entailment, raw traces (`results/traces/*.jsonl` and `results/scale_v2/traces/*.jsonl`), and an explicit **"Where Baselines Beat Us / Known Failures"** analysis live in [**`RESULTS.md`**](RESULTS.md).
+All tracks run on the exact same LLM (`deepseek-chat`, `temp = 0.0`) with `$0` local `intfloat/multilingual-e5-small` embeddings and `$0` deterministic on-disk verifiers. Full tables, exact `p`-values, `pass^3`, per-axis breakdowns, cross-family Gemini 4 Neon Rubric #3 claim entailment, raw traces, and **"Where Baselines Tie or Beat `kb-rag`"** live in [**`RESULTS.md`**](RESULTS.md).
 
-| System | Small Vault (`83` notes, `~16.2K` tok) Verified (95% CI) | Large Vault (`1,240` notes, `585K` tok) Verified (95% CI) | Large Vault On-Disk Quote Align | Large Vault `pass^3` | Cost / Verified Ans (Small → Large) | p50 Latency (Large) | Live Vault Mutation (Large, 6 cases) | Persisted Server Customer Bytes (Large) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `long-context` *(full vault)* | **97.1%** [92.9, 100.0] | **0% feasible on 128K** *(`4.46×` 128K; `584,928` tok)* | N/A *(128K overflow)* | N/A | `$0.00154` → `$0.0412` cached / `$0.1581` uncached *(1M API probe)* | 1,755 ms *(1M probe)* | Cache busted on any edit | **0 B** *(ships full `1.91 MiB` every call)* |
-| `long-context-128k` *(recency-capped `202/1,240` newest, `94.5K` tok)* | N/A *(fits full)* | **41.7%** [27.1, 56.2] | 86.1% | 25.0% | N/A → `$0.01651` | 1,492 ms | Truncated to newest `16.3%` | **0 B** *(ships `344 KiB` every call)* |
-| `bm25-fixed` *(static chunks)* | **85.7%** [77.1, 92.9] | **89.6%** [81.2, 97.9] | 97.2% | 91.7% | `$0.00076` → **`$0.00066`** | **873 ms** | `0/6` *(5 stale leaks)* | `6.63 MiB` *(`104.1 MiB` at 6.5k notes)* |
-| `hybrid-open` *(static BM25 + E5)* | **88.6%** [80.0, 95.7] | **85.4%** [75.0, 95.8] | 94.4% | 91.7% | **`$0.00069`** → `$0.00078` | 882 ms | `0/6` *(5 stale leaks)* | `14.85 MiB` *(`215.4 MiB` at 6.5k notes)* |
-| `kb-rag` *(black-box REST)* | **97.1%** [92.9, 100.0] | **97.9%** [93.8, 100.0] | **100.0%** | **100.0%** | `$0.00373` → `$0.00517` *(`3.2×` cheaper than `128k`)* | 3,526 ms | **6/6 strict** *(0 stale leaks)* | **0 B** *(zero-retention tunnel)* |
+| System | Small Synthetic (`83` notes, `~16K` tok) | Large Synthetic (`1,240` notes, `585K` tok) | Real-World `obsidian-help` (`6,557` notes, `12.0M` tok) | Cost / Verified (Large Synth → Real-World) | p50 Latency (Large Synth → Real-World) | Live Mutation (`scale_kb_v2`, 6 cases) | Persisted Server Bytes (Large Synth → Real-World) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `long-context-1m` / `long-context` | **97.1%** | **97.9%** *(`p = 1.0000`)* | **0.0%** *(HTTP 400: `11.44×` 1M)* | `$0.04207` *(cached; `$0.1581` uncached)* → N/A | `1,733 ms` → N/A | Cache busted on edit | **0 B** *(ships `2.10 MiB`/call)* → overflow |
+| `long-context-128k` *(+ binary `mtime`)* | N/A | **45.8%** *(`p = 0.0005`)* | **52.8%** *(`p = 0.0005`)* | `$0.01556` → `$0.01644` | `1,468 ms` → `1,474 ms` | Truncated (`16.4%` / `1.3%`) | **0 B** *(ships `342–364 KiB`/call)* |
+| `bm25-fixed` *(single-shot)* | **85.7%** | **89.6%** *(`p = 0.0615`)* | **66.7%** *(`p = 0.0005`)* | **`$0.00066`** → **`$0.00105`** | **`873 ms`** → **`1,124 ms`** | `0/6` *(`bm25-static`, no watcher)* | `6.63 MiB` → `104.07 MiB` |
+| `hybrid-open` *(single-shot BM25+E5)* | **88.6%** | **85.4%** *(`p = 0.0185`)* | **72.2%** *(`p = 0.0020`)* | `$0.00078` → `$0.00129` | `882 ms` → `1,170 ms` | `0/6` *(`hybrid-static`, no watcher)* | `14.85 MiB` → `215.41 MiB` |
+| `agentic-open` *(equal-compute multi-step)* | N/A | **93.8%** *(`p = 0.2694`; `75%` `pass^3`)* | **100.0%** *(`p = 1.0000`; `100%` `pass^3`)* | `$0.00460` → `$0.00656` | `3,413 ms` → `3,089 ms` | Static index unless watched | `14.85 MiB` → `215.41 MiB` *(`13 min` embed)* |
+| **`kb-rag`** *(black-box REST)* | **97.1%** | **97.9%** *(`100%` `pass^3`)* | **100.0%** *(`100%` `pass^3`)* | `$0.00517` → `$0.00679` | `3,526 ms` → `4,868 ms` | **6/6 strict** *(0 leaks)* | **0 B** → **0 B** *(`<1 s` index; `0/0/0` DB)* |
 
-- **Empirical crossover answer to *"Why not just stuff my vault into long-context?"*:**
-  - **At `83` notes (`~16.2K` tokens):** Prefix-cached `long-context` ties `kb-rag` (`97.1%` vs. `97.1%`, `p = 1.0000`) while beating it on latency (`1.53 s` vs. `2.89 s`) and cost (`$0.00154` vs. `$0.00373`).
-  - **At `1,240` notes (`1.91 MiB`, `584,928` verified DeepSeek tokens = `4.46×` a 128K window):**
-    1. Full-vault `long-context` overflows any 128K window (`0%` feasible). Even on a 1M-window API (`deepseek-chat` 1M live probe), stuffing `584,928` tokens costs **`$0.0412` cached / `$0.1581` uncached per query** (**`8.0×–30.6×`** `kb-rag`'s cost), ships all `1.91 MiB` over the wire on every turn, and still overflows 1M windows at real vault sizes (`obsidian-help` `6,557` notes = `~8.92M` tokens = `8.5×` 1M).
-    2. Fair recency-capped `long-context-128k` (`202/1,240` newest files, `94.5K` tokens, `99.8%` prefix-cached) collapses to **`41.7%`** Verified Answer Rate (`p = 0.0005` vs. `kb-rag`), **`25.0%`** `pass^3`, and **`$0.01651`/verified answer** — **`3.2×` more expensive** than `kb-rag` (`$0.00517`)!
-    3. Single-shot RAG baselines stay fast and cheap (`~0.88 s`, `~$0.0007`/verified), but collapse on cross-lingual / indirect queries (`nolima_indirect`: **`33.3%`** vs. `kb-rag`'s **`83.3%`**, `+50.0 pp`), lag on superseded 2023–2026 policy chains (`66.7%–83.3%` vs. **`100.0%`**), leak stale facts on **`0/6`** Live Vault Mutation (`5` leaks each vs. `kb-rag` **`6/6`** strict / `0` leaks), and persist **`6.63–14.85 MiB`** of customer notes server-side (`215.4 MiB` at `6,557` notes) vs. `kb-rag`'s verified **`0 B`** (`vault_files = 0`, `vault_links = 0`, `vault_sync_staged_files = 0`).
-- **Measured DeepSeek API Reproduction Cost:** **`$0.8297`** for `v0.1.0` (`personal_kb_v1`, 536 queries) and **`$0.9801`** for `v0.2.0` (`scale_kb_v2`, 324 queries + `$0.0412` live 585K-token full-vault probe; local `multilingual-e5-small` embeddings and cross-family Gemini 4 Neon Rubric #3 judge are `$0`).
+- **Where baselines tie or beat `kb-rag`:**
+  - `long-context-1m` ties `kb-rag` on `scale_kb_v2` (`97.9%`, `p = 1.0000`) at lower latency (`1,733 ms`) — at `8.1×` higher cached cost (`$0.04207`), `30.6×` uncached cost on edits (`$0.1581`), `2.10 MiB`/call line-numbered prompt egress (`1.91 MiB` raw vault), and `0%` feasibility at `6,557` notes (`11,997,531` verified tokens = `11.44×` 1M).
+  - `agentic-open` ties `kb-rag` on `obsidian_help_v1` (`100.0%`, `p = 1.0000`) with faster p50 (`3,089 ms` vs. `4,868 ms`) and higher Rubric #3 entailment (`98.4%` vs. `96.4%`), while requiring `215.41 MiB` server-side index storage and `13 min` of MPS embedding (vs. `kb-rag`'s `0 B` server storage and `<1 s` cold indexing), and trailing on `scale_kb_v2` `pass^3` (`75.0%` vs. `100.0%`), `temporal_superseded` (`66.7%` vs. `100.0%`), and `scale_kb_v2` Rubric #3 (`91.3%` vs. `96.1%`).
+  - Single-shot `bm25-fixed`/`hybrid-open` are `3–4×` faster and `5–8×` cheaper, but drop to `66.7%`/`72.2%` (`p <= 0.002`) on real-world `obsidian_help_v1` (`20.0%` on multi-doc cross-links).
 
 ---
 
 ## Full Reproduction Guide
 
-### 1. Start the `$0` Local `intfloat/multilingual-e5-small` Embedding Server (for `hybrid-open`)
+### 1. Start the `$0` Local `intfloat/multilingual-e5-small` Embedding Server (Auto-MPS/CUDA/CPU)
 
 ```bash
 uv run --with sentence-transformers --with fastapi --with uvicorn \
-  python scripts/local_embed_server.py --port 18090
+  python scripts/local_embed_server.py --port 18090 --device auto --batch-size 128
 ```
 
-### 2. Run `scale_kb_v2` (`1,240` Notes, `~$0.98` Total on DeepSeek)
+### 2. Run Real-World `obsidian_help_v1` (`6,557` Notes, `~$1.32` Total Across All 6 Tracks)
 
 ```bash
 export KB_BENCH_LLM_BASE_URL="https://api.deepseek.com/v1"
 export KB_BENCH_LLM_MODEL="deepseek-chat"
 export KB_BENCH_LLM_API_KEY="sk-..."
 
-# 1. Materialize deterministic 1,240-file vault (<250 ms) & verify BLAKE3 manifest
-cargo run --release -p kb-eval-bench -- generate-scale-v2 \
-  --out-dir datasets/scale_kb_v2 \
+# 1. Fetch pinned obsidianmd/obsidian-help commit & verify BLAKE3 manifest
+cargo run --release -p kb-eval-bench -- fetch-obsidian-help \
+  --out-dir datasets/obsidian_help_v1 \
   --verify-manifest
 
-# 2. Run fair recency-capped 128K long-context + BM25 + hybrid-open baselines
+# 2. Run full-vault overflow proof + single-shot + equal-compute agentic baselines (with embedding cache)
 cargo run --release -p kb-eval-bench -- run \
-  --dataset-dir datasets/scale_kb_v2 \
-  --out-dir results/scale_v2 \
-  --systems long-context-128k,bm25-fixed,hybrid-open \
+  --dataset-dir datasets/obsidian_help_v1 \
+  --out-dir results/obsidian_help_v1 \
+  --systems long-context,long-context-128k,bm25-fixed,hybrid-open,agentic-open \
   --embed-url http://127.0.0.1:18090/v1 \
-  --embed-model intfloat/multilingual-e5-small \
+  --embed-cache-dir .hillclimb/embed-cache \
   --pass-k 3 \
   --max-budget-usd 2.0 \
   --concurrency 4
 
-# 3. Plug in any black-box HTTP REST or Streamable HTTP MCP system
+# 3. Plug in any black-box HTTP REST or Streamable HTTP MCP endpoint
 export KB_RAG_BENCH_ENDPOINT="http://127.0.0.1:18080/api/v1/vaults/1/ask"
 export KB_RAG_BENCH_TOKEN="kbr_pat_..."
-
 cargo run --release -p kb-eval-bench -- run \
-  --dataset-dir datasets/scale_kb_v2 \
-  --out-dir results/scale_v2 \
+  --dataset-dir datasets/obsidian_help_v1 \
+  --out-dir results/obsidian_help_v1 \
   --systems "" \
   --adapter configs/kb-rag.example.json \
   --pass-k 3 \
-  --max-budget-usd 2.0 \
+  --max-budget-usd 1.0 \
   --concurrency 4
 
-# 4. Run Live Vault Mutation track (6 cases, consistent sub-team totals + DOCX/PDF)
-cargo run --release -p kb-eval-bench -- mutate \
-  --dataset-dir datasets/scale_kb_v2 \
-  --out-dir results/scale_v2 \
-  --systems bm25-fixed,hybrid-open \
-  --embed-url http://127.0.0.1:18090/v1 \
-  --max-budget-usd 1.0
-
-# 5. Cross-family Rubric #3 judge ($0 via agy-run) & report aggregation
+# 4. Cross-family Rubric #3 judge ($0 via agy-run) & summary aggregation
 cargo run --release -p kb-eval-bench -- judge \
-  --dataset-dir datasets/scale_kb_v2 \
-  --results-dir results/scale_v2 \
+  --dataset-dir datasets/obsidian_help_v1 \
+  --results-dir results/obsidian_help_v1 \
   --provider agy-run \
   --judge-model gemini-4-neon \
-  --max-per-system 20
+  --max-per-system 18
 
 cargo run --release -p kb-eval-bench -- report \
-  --results-dir results/scale_v2 \
-  --dataset-name scale_kb_v2 \
+  --results-dir results/obsidian_help_v1 \
+  --dataset-name obsidian_help_v1 \
   --date 2026-12-18
 ```
 
-To reproduce the immutable `v0.1.0` `personal_kb_v1` track (`~$0.83`), pass `--dataset-dir datasets/personal_kb_v1 --out-dir results --systems bm25-fixed,hybrid-open,long-context`. Any HTTP endpoint returning JSON `{ "status": "grounded"|"partial"|"abstained", "answer_markdown": "...", "citations": [{ "path": "...", "start_line": 12, "end_line": 14, "quote": "..." }] }` (or typed `SourceLocator` variants `MarkdownLines` / `DocumentPage` / `DocumentSection`) works out of the box with zero Rust changes.
-
-### 3. Optional `6,557`-Note Public Scale Indexing Benchmark
+### 3. Run `scale_kb_v2` (`1,240` Synthetic Notes, incl. `agentic-open` & Sequential `long-context-1m`)
 
 ```bash
-cargo run --release -p kb-eval-bench -- fetch-scale \
-  --source obsidian-help \
-  --out-dir .hillclimb/scale
+cargo run --release -p kb-eval-bench -- generate-scale-v2 --out-dir datasets/scale_kb_v2 --verify-manifest
+
+# Run long-context-1m sequentially (--concurrency 1) after 2-query prefix-cache warmup verification (~$1.98 cached)
+cargo run --release -p kb-eval-bench -- run \
+  --dataset-dir datasets/scale_kb_v2 \
+  --out-dir results/scale_v2 \
+  --systems long-context-1m \
+  --pass-k 1 \
+  --concurrency 1 \
+  --max-budget-usd 2.50
+
+# Run equal-compute agentic-open + single-shot + 128K recency-capped baselines
+cargo run --release -p kb-eval-bench -- run \
+  --dataset-dir datasets/scale_kb_v2 \
+  --out-dir results/scale_v2 \
+  --systems long-context-128k,bm25-fixed,hybrid-open,agentic-open \
+  --embed-url http://127.0.0.1:18090/v1 \
+  --embed-cache-dir .hillclimb/embed-cache \
+  --pass-k 3 \
+  --concurrency 4 \
+  --max-budget-usd 2.00
 ```
 
 ---
 
 ## Workspace Layout
 
-- [`crates/kb-eval-verifier`](crates/kb-eval-verifier/) — Reusable pure-Rust deterministic verifier library: safe path containment, Markdown/PDF/DOCX on-disk extractors, verbatim quote alignment, CJK date/unit spacing normalization, verified zero-count false-presupposition handling, structured fresh-vs-stale mutation commentary checks, BLAKE3 digest verification, seeded bootstrap 95% CIs (`SplitMix64`), paired bootstrap p-values, `pass@1` vs. `pass^k`, and token pricing.
-- [`crates/kb-eval-bench`](crates/kb-eval-bench/) — Pure-Rust CLI (`--offline-demo`, `generate-scale-v2`, `run`, `mutate`, `judge`, `report`, `fetch-scale`), CJK-aware Okapi BM25, heading-aware chunker, E5-prefixed RRF hybrid baseline, `long-context` and fair recency-capped `long-context-128k` controls, generic HTTP/MCP adapter, and Live Vault Mutation runner.
-- [`datasets/personal_kb_v1`](datasets/personal_kb_v1/) — Immutable `v0.1.0` 83-file bilingual vault + 70 cases + 8 live mutation cases.
-- [`datasets/scale_kb_v2`](datasets/scale_kb_v2/) — `v0.2.0` `1,240`-file scale corpus (`manifest.json` with verified BLAKE3 tree hashes, 48 hard cases incl. 25% false-premise traps, 6 live mutation cases; materialized deterministically via `generate-scale-v2`).
-- [`prompts/`](prompts/) — Open transparent baseline citation prompt (`baseline_citation_v1.md`) and cross-family Rubric #3 judge prompt (`judge_rubric_v1.md`).
-- [`configs/`](configs/) — Generic black-box HTTP REST and Streamable HTTP MCP adapter templates.
-- [`results/`](results/) — Immutable `v0.1.0` results (`results/summary.json`, `results/traces/*.jsonl`) and `v0.2.0` scale results (`results/scale_v2/summary.json`, `results/scale_v2/traces/*.jsonl`, `results/scale_v2/long_context_full_probe.jsonl`).
+- [`crates/kb-eval-verifier`](crates/kb-eval-verifier/) — Pure-Rust deterministic verifier library: safe path containment, Markdown/PDF/DOCX on-disk extractors with filesystem `mtime`, verbatim quote alignment, CJK spacing normalization, verified zero-count false-presupposition handling, structured fresh-vs-stale mutation commentary checks, BLAKE3 digest verification, seeded bootstrap 95% CIs (`SplitMix64`), paired bootstrap p-values, `pass@1` vs. `pass^k`, and token pricing.
+- [`crates/kb-eval-bench`](crates/kb-eval-bench/) — Pure-Rust CLI (`--offline-demo`, `generate-scale-v2`, `fetch-obsidian-help`, `run`, `mutate`, `judge`, `report`, `fetch-scale`), CJK-aware Okapi BM25, heading-aware chunker, E5-prefixed RRF hybrid baseline (with disk vector caching), equal-compute `agentic-open` multi-step tool loop, `long-context` / `long-context-1m` (warmup-verified sequential prefix caching) / `long-context-128k` (with binary `mtime` fallback), generic HTTP/MCP adapter, and Live Vault Mutation runner.
+- [`datasets/obsidian_help_v1`](datasets/obsidian_help_v1/) — `v0.3.0` external real-world `6,557`-note (`12.0M`-token) corpus (`manifest.json` pinning `obsidianmd/obsidian-help@50c20c5bae84`, 36 objective EN/ZH/multi-doc/false-premise cases).
+- [`datasets/scale_kb_v2`](datasets/scale_kb_v2/) — Synthetic `1,240`-file diagnostic corpus (`manifest.json` with verified BLAKE3 tree hashes, deterministic binary `mtime`s, 48 cases, 6 live mutation cases).
+- [`datasets/personal_kb_v1`](datasets/personal_kb_v1/) — Immutable `v0.1.0` 83-file synthetic vault + 70 cases + 8 live mutation cases.
+- [`results/`](results/) — Immutable `v0.1.0` results (`results/traces/`), `scale_kb_v2` results (`results/scale_v2/`), and `v0.3.0` real-world `obsidian_help_v1` results (`results/obsidian_help_v1/`).
 
 ## Contributing & Security
 

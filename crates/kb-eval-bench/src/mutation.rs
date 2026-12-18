@@ -36,6 +36,11 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
                 fs::create_dir_all(parent)?;
             }
             fs::copy(entry.path(), &target)?;
+            if let Ok(mtime) = fs::metadata(entry.path()).and_then(|m| m.modified())
+                && let Ok(f) = fs::File::options().write(true).open(&target)
+            {
+                let _ = f.set_modified(mtime);
+            }
         }
     }
     Ok(())

@@ -1,5 +1,12 @@
 [
   {
+    "system": "agentic-open",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 15576125,
+    "incremental_update_ms": 442,
+    "architecture_note": "Equal-compute multi-step tool-calling RAG (search_chunks + read_lines + list_files over hybrid-open BM25 + intfloat/multilingual-e5-small, max 8 turns; no Read-Ledger verifier or HippoRAG)"
+  },
+  {
     "system": "bm25-fixed",
     "model": "deepseek-chat",
     "persisted_server_bytes": 6955740,
@@ -25,6 +32,13 @@
     "model": "deepseek-chat",
     "persisted_server_bytes": 0,
     "incremental_update_ms": 0,
-    "architecture_note": "Recency-capped 128K-safe window (202/1240 newest files, 344 KiB, ~91988 est tokens, prefix-cached; 0 B persisted)"
+    "architecture_note": "Recency-capped 128K-safe window (203/1240 newest files, 342 KiB, ~91659 est tokens, prefix-cached; 0 B persisted)"
+  },
+  {
+    "system": "long-context-1m",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 0,
+    "architecture_note": "Full vault stuffed into 1M-window prompt (2.10 MiB, 584928 verified prompt tokens, sequential prefix-cached; 0 B persisted, full-vault egress every call)"
   }
 ]

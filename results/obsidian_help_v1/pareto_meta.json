@@ -1,0 +1,44 @@
+[
+  {
+    "system": "agentic-open",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 225873157,
+    "incremental_update_ms": 124,
+    "architecture_note": "Equal-compute multi-step tool-calling RAG (search_chunks + read_lines + list_files over hybrid-open BM25 + intfloat/multilingual-e5-small, max 8 turns; no Read-Ledger verifier or HippoRAG)"
+  },
+  {
+    "system": "bm25-fixed",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 109130358,
+    "incremental_update_ms": 1362,
+    "architecture_note": "500-char fixed-window chunks + CJK Okapi BM25 top-8"
+  },
+  {
+    "system": "hybrid-open",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 225873157,
+    "incremental_update_ms": 472,
+    "architecture_note": "Heading-aware chunks + CJK BM25 + intfloat/multilingual-e5-small RRF (k=60) top-10"
+  },
+  {
+    "system": "kb-rag",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 150,
+    "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, 0 B customer notes persisted on server)"
+  },
+  {
+    "system": "long-context",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 0,
+    "architecture_note": "Full vault stuffed into prompt (38454 KiB, ~10567649 est tokens; API context overflow: LLM request failed with HTTP 400 Bad Request: {\"error\":{\"message\":\"This model's maximum context length is 1048576 tokens. However, you requested 11997532 tokens)"
+  },
+  {
+    "system": "long-context-128k",
+    "model": "deepseek-chat",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 0,
+    "architecture_note": "Recency-capped 128K-safe window (87/6557 newest files, 364 KiB, ~89086 est tokens / 110944 verified tokens, prefix-cached; 0 B persisted)"
+  }
+]

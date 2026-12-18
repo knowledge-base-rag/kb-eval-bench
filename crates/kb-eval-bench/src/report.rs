@@ -120,7 +120,9 @@ pub fn compute_benchmark_summary(
     let system_order = [
         "bm25-fixed",
         "hybrid-open",
+        "agentic-open",
         "long-context",
+        "long-context-1m",
         "long-context-128k",
         "kb-rag",
     ];
@@ -328,7 +330,14 @@ pub fn compute_benchmark_summary(
     // Paired bootstrap p-values comparing kb-rag against each baseline on common cases
     let mut paired_p_values = BTreeMap::new();
     if let Some(kbrag_vec) = trial1_vectors.get("kb-rag") {
-        for other in ["bm25-fixed", "hybrid-open", "long-context", "long-context-128k"] {
+        for other in [
+            "bm25-fixed",
+            "hybrid-open",
+            "agentic-open",
+            "long-context",
+            "long-context-1m",
+            "long-context-128k",
+        ] {
             if let Some(other_vec) = trial1_vectors.get(other) {
                 let mut a = Vec::new();
                 let mut b = Vec::new();
@@ -524,13 +533,18 @@ pub fn render_results_markdown(summary: &BenchmarkSummary) -> String {
     // Mutation track table
     if !summary.mutation.is_empty() {
         md.push_str("## 4. Live Vault Mutation & Stale PDF/DOCX Track\n\n");
-        md.push_str("Files are mutated on disk mid-benchmark (Markdown edits, deletions, new notes, PDF/DOCX replacements, and corrupted PDF bytes) and re-queried after 150–300 ms.\n\n");
+        md.push_str("Files are mutated on disk mid-benchmark (Markdown edits, deletions, new notes, PDF/DOCX replacements, and corrupted PDF bytes) and re-queried after 150–400 ms. Static baselines represent hosted RAG between syncs (explicitly without a filesystem watcher; local BM25 rebuilds in ~83 ms when paired with a watcher).\n\n");
         md.push_str("| System | Cases | Phase 1 Pass | Phase 2 Pass (Post-Mutation) | Stale-Fact Leaks ↓ |\n");
         md.push_str("|---|---:|---:|---:|---:|\n");
         for m in &summary.mutation {
+            let label = match m.system.as_str() {
+                "bm25-fixed" => "bm25-static (no watcher)",
+                "hybrid-open" => "hybrid-static (no watcher)",
+                other => other,
+            };
             md.push_str(&format!(
                 "| `{}` | {} | {}/{} | **{}/{}** | {} |\n",
-                m.system, m.cases, m.phase1_passed, m.cases, m.phase2_passed, m.cases, m.stale_fact_leaks
+                label, m.cases, m.phase1_passed, m.cases, m.phase2_passed, m.cases, m.stale_fact_leaks
             ));
         }
         md.push('\n');

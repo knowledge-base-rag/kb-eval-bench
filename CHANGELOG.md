@@ -4,6 +4,22 @@ All notable changes to `kb-eval-bench` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- **Equal-compute open agentic RAG baseline (`agentic-open`):** Clean, idiomatic multi-step OpenAI-compatible function-calling baseline (`search_chunks` over `hybrid-open` BM25+E5 RRF, direct on-disk `read_lines`, and `list_files`; max 8 turns on `deepseek-chat`, `temp = 0.0`, sharing `BASELINE_CITATION_SYSTEM_PROMPT` rules without KB-RAG's Read-Ledger verifier, HippoRAG PPR, or strict `as_of` engine).
+- **External real-world `>1M`-token corpus track (`datasets/obsidian_help_v1`):** Pinned `obsidianmd/obsidian-help` commit `50c20c5bae8441eb229711dd85c52f9c15f4e4b1` (`6,557` real public Markdown files, `34.03 MiB`, `11,997,531` verified DeepSeek tokens = `11.44×` a 1M context window, zero author-written distractors) with reproducible `kb-eval-bench fetch-obsidian-help --verify-manifest`, `36` objective Q&A cases (EN/ZH, multi-doc cross-links, and `25.0%` false-premise traps), full 6-system raw traces, `0/0/0` zero-retention proof, and `$0` cross-family Gemini 4 Neon Rubric #3 verdicts (`results/obsidian_help_v1/`).
+- **Honest full-suite `long-context-1m` runner:** Evaluates all `48` cases of `scale_kb_v2` sequentially with 2-query prefix-cache warmup verification (`99.96%` cache hit, `$1.9771` total, `97.9%` Verified tying `kb-rag` at `8.1×` cached / `30.6×` uncached cost and `2.10 MiB`/call line-numbered prompt egress).
+- **Embedding acceleration & caching:** `scripts/local_embed_server.py` now auto-selects Apple Silicon `mps` / `cuda` / `cpu` with configurable `--batch-size 128`, and `HybridIndex::build_with_cache` supports optional `--embed-cache-dir` disk caching with 256-chunk batches.
+- **`--only-systems` selective Rubric #3 judging:** Allows judging new systems and merging cleanly into `judge_rubric3.jsonl` without overwriting existing verdicts.
+
+### Fixed
+
+- **Fair binary `mtime` fallback on `long-context-128k`:** `LoadedDocument` now captures filesystem `modified_unix_secs`, `scale_v2` assigns deterministic realistic `mtime`s to its 8 binary PDF/DOCX attachments (preserving exact `vault_tree_blake3`), and `extract_doc_recency_key` falls back to OS `mtime` when YAML frontmatter/filename ISO dates are absent — lifting `long-context-128k` on `pdf_docx_scale` from `0.0%` to `33.3%` and overall Verified Answer Rate from `41.7%` to `45.8%`.
+- **Error-status verification & judge hygiene:** `AnswerStatus::Error` (e.g., HTTP 400 context-window overflow) no longer increments `false_answer` / `false_refusal` or enters Rubric #3 claim judging.
+- **Honest labeling & statistical discipline:** Explicitly labeled Live Vault Mutation static baselines as `bm25-static (no watcher)` / `hybrid-static (no watcher)`, distinguished synthetic diagnostic tracks (`personal_kb_v1`, `scale_kb_v2`) from real-world `obsidian_help_v1`, and reported all `p > 0.05` ties/deltas honestly.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
