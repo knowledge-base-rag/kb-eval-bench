@@ -4,11 +4,17 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-APACHE)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 
-**An open-source, deterministic-first, black-box citation-verification & personal knowledge-base RAG benchmark (pure Rust, `MIT OR Apache-2.0`, `v0.3.0`).**
+**Test whether an AI assistant actually read your notes—or just made up a plausible-sounding citation.**
 
-`kb-eval-bench` evaluates any personal-KB RAG pipeline or MCP server against **fair, non-strawman open baselines** on the exact same LLM (`deepseek-chat`, `temperature = 0.0`) — including single-shot chunked RAG (`bm25-fixed`, `hybrid-open`), **equal-compute multi-step open agentic RAG** (`agentic-open`), **honest 1M-window full-vault stuffing** (`long-context-1m`), and recency-capped `long-context-128k` (with binary `mtime` fallback) — across **two synthetic diagnostic tracks** (`83` notes & `1,240` notes) and **one external real-world `6,557`-note (`12.0M`-token) public corpus** (`obsidian_help_v1`, zero author-written distractors).
+When you ask an AI questions about your own notes, PDFs, or Word docs, it is surprisingly easy for it to quote text that doesn't exist, repeat outdated numbers after you edit a file, or invent an answer when your notes say nothing on the topic. Most RAG benchmarks miss these failures because they rely on fuzzy LLM-graded scores or tiny toy folders.
 
-> **Strict Open-Source & Zero-Proprietary Split:** This repository contains **only** neutral open-source verifier code (`crates/kb-eval-verifier`), fair open baselines (`bm25-fixed`, `hybrid-open`, `agentic-open`, `long-context`, `long-context-1m`, `long-context-128k`), a generic black-box HTTP/MCP adapter (`configs/*.example.json`), synthetic diagnostic suites (`datasets/personal_kb_v1` [immutable `v0.1.0`] and `datasets/scale_kb_v2`), and the pinned public `datasets/obsidian_help_v1` real-world track. Zero proprietary server/orchestrator code and zero private user data exist in this repository.
+`kb-eval-bench` evaluates any personal-KB assistant, RAG pipeline, or MCP server directly against the real files on disk:
+- **Catches fake quotes for `$0`:** Checks every cited file path, line number, page number, and quoted phrase verbatim against the actual file on disk—no LLM judge required.
+- **Catches stale answers after edits:** Modifies real Markdown, PDF, and Word files mid-test to see whether a system serves fresh facts or keeps repeating outdated ones.
+- **Tests trick questions and real vault scale:** Includes unanswerable false-premise traps (`~25%` of every suite) and scales across three tracks—from `83` notes and `1,240` synthetic notes (`585K` tokens) up to the real `6,557`-note Obsidian documentation vault (`12.0M` tokens, `11.44×` a 1M context window).
+- **Fair, apples-to-apples baselines:** Runs open baselines on the exact same LLM (`deepseek-chat`, `temp = 0.0`)—including full-vault 1M long context, recency-capped 128K long context, single-shot chunked RAG (`bm25-fixed`, `hybrid-open`), and an equal-compute multi-step agent (`agentic-open`)—with all raw traces published and every trade-off documented honestly.
+
+> **Strict Open-Source & Zero-Proprietary Split (`MIT OR Apache-2.0`, `v0.3.0`):** This repository contains **only** neutral open-source verifier code (`crates/kb-eval-verifier`), fair open baselines, a generic black-box HTTP/MCP adapter (`configs/*.example.json`), synthetic diagnostic suites (`datasets/personal_kb_v1` [immutable `v0.1.0`] and `datasets/scale_kb_v2`), and the pinned public `datasets/obsidian_help_v1` real-world track. Zero proprietary server/orchestrator code and zero private user data exist in this repository.
 
 ---
 
