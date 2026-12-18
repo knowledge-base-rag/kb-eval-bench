@@ -3,7 +3,7 @@
   "dataset": "personal_kb_v1",
   "bootstrap_resamples": 2000,
   "bootstrap_seed": 42,
-  "total_spend_usd": 0.860612,
+  "total_spend_usd": 0.829717,
   "systems": [
     {
       "system": "bm25-fixed",
@@ -200,27 +200,27 @@
       "answerable_cases": 52,
       "unanswerable_cases": 18,
       "verified_answer_rate": {
-        "mean": 0.9571428571428572,
-        "low_95": 0.9,
+        "mean": 0.9714285714285714,
+        "low_95": 0.9285714285714286,
         "high_95": 1.0
       },
       "quote_alignment_rate": {
-        "mean": 0.9903846153846154,
-        "low_95": 0.9711538461538461,
+        "mean": 1.0,
+        "low_95": 1.0,
         "high_95": 1.0
       },
-      "window_alignment_rate": 0.9903846153846154,
+      "window_alignment_rate": 1.0,
       "keypoint_exact_rate": 0.9807692307692307,
       "retrieval_recall": 1.0,
-      "synth_given_ret": 0.9615384615384616,
+      "synth_given_ret": 0.9807692307692307,
       "false_answer_rate": 0.05555555555555555,
       "false_refusal_rate": 0.0,
       "reliability": {
         "cases": 24,
         "trials": 3,
         "pass_at_1": {
-          "mean": 0.9722222222222223,
-          "low_95": 0.9166666666666665,
+          "mean": 0.986111111111111,
+          "low_95": 0.9583333333333334,
           "high_95": 1.0
         },
         "pass_pow_k": {
@@ -229,10 +229,10 @@
           "high_95": 1.0
         }
       },
-      "total_cost_usd": 0.2675469999999999,
-      "cost_per_verified_answer_usd": 0.003993238805970148,
-      "p50_latency_ms": 3377,
-      "p95_latency_ms": 5872,
+      "total_cost_usd": 0.25390999999999997,
+      "cost_per_verified_answer_usd": 0.0037339705882352935,
+      "p50_latency_ms": 2890,
+      "p95_latency_ms": 4930,
       "incremental_update_ms": 150,
       "persisted_server_bytes": 0,
       "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, local multilingual-e5-small RRF, 0 B customer notes persisted on server)",
@@ -244,19 +244,18 @@
         "scattered_aggregation": 1.0,
         "table_arithmetic": 1.0,
         "temporal_superseded": 1.0,
-        "wikilink_multihop": 0.875
+        "wikilink_multihop": 1.0
       },
       "failed_case_ids": [
         "doc-08",
-        "trap-12",
-        "wiki-08"
+        "trap-12"
       ]
     }
   ],
   "paired_p_values": {
-    "kb-rag_vs_bm25-fixed": 0.02348825587206397,
-    "kb-rag_vs_hybrid-open": 0.07396301849075462,
-    "kb-rag_vs_long-context": 0.638680659670165
+    "kb-rag_vs_bm25-fixed": 0.0034982508745627187,
+    "kb-rag_vs_hybrid-open": 0.01649175412293853,
+    "kb-rag_vs_long-context": 1.0
   },
   "mutation": [
     {
@@ -288,8 +287,8 @@
       "cases": 8,
       "phase1_passed": 8,
       "phase2_passed": 7,
-      "stale_fact_leaks": 0,
-      "total_cost_usd": 0.050887
+      "stale_fact_leaks": 1,
+      "total_cost_usd": 0.04755800000000001
     }
   ],
   "rubric3": [
@@ -336,13 +335,13 @@
       "system": "kb-rag",
       "judge_model": "agy-run:gemini-4-neon",
       "judged_cases": 20,
-      "total_claims": 99,
-      "entailed_direct": 80,
+      "total_claims": 103,
+      "entailed_direct": 83,
       "entailed_computed": 13,
       "uncited": 0,
-      "unsupported": 6,
+      "unsupported": 7,
       "contradicted": 0,
-      "claim_entailment_rate": 0.9393939393939394,
+      "claim_entailment_rate": 0.9320388349514563,
       "claim_citation_coverage": 1.0
     }
   ]
