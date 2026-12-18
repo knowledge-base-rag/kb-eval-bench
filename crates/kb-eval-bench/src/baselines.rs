@@ -4,7 +4,7 @@ use std::time::Instant;
 use anyhow::Result;
 use serde::Deserialize;
 
-use kb_eval_verifier::{AnswerStatus, Citation, LoadedDocument, SystemAnswer, TokenUsage};
+use kb_eval_verifier::{AnswerStatus, Citation, DocKind, LoadedDocument, SystemAnswer, TokenUsage};
 
 use crate::bm25::Bm25Index;
 use crate::chunker::Chunk;
@@ -238,6 +238,7 @@ pub fn extract_doc_recency_key(doc: &LoadedDocument) -> String {
         best = d;
     }
     if best.is_empty()
+        && matches!(doc.kind, DocKind::Pdf | DocKind::Docx)
         && let Some(secs) = doc.modified_unix_secs
         && let Some(d) = unix_secs_to_iso_date(secs)
     {
@@ -459,5 +460,17 @@ mod tests {
         };
         // Frontmatter takes precedence over OS mtime
         assert_eq!(extract_doc_recency_key(&md_doc), "2024-03-10");
+
+        let undated_md = LoadedDocument {
+            rel_path: "en/Getting started.md".to_owned(),
+            blake3_hex: String::new(),
+            byte_len: 64,
+            kind: DocKind::Markdown,
+            extractable: true,
+            lines: vec!["# Getting started".to_owned()],
+            modified_unix_secs: Some(nov_2026_secs),
+        };
+        // Undated Markdown must not pick up git checkout mtime (keeps selection deterministic).
+        assert_eq!(extract_doc_recency_key(&undated_md), "0000-00-00");
     }
 }

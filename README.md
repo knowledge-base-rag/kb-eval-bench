@@ -35,7 +35,7 @@ All tracks run on the exact same LLM (`deepseek-chat`, `temp = 0.0`) with `$0` l
 
 | System | Small Synthetic (`83` notes, `~16K` tok) | Large Synthetic (`1,240` notes, `585K` tok) | Real-World `obsidian-help` (`6,557` notes, `12.0M` tok) | Cost / Verified (Large Synth → Real-World) | p50 Latency (Large Synth → Real-World) | Live Mutation (`scale_kb_v2`, 6 cases) | Persisted Server Bytes (Large Synth → Real-World) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `long-context-1m` / `long-context` | **97.1%** | **97.9%** *(`p = 1.0000`)* | **0.0%** *(HTTP 400: `11.44×` 1M)* | `$0.04207` *(cached; `$0.1581` uncached)* → N/A | `1,733 ms` → N/A | Cache busted on edit | **0 B** *(ships `1.91 MiB`/call)* → overflow |
+| `long-context-1m` / `long-context` | **97.1%** | **97.9%** *(`p = 1.0000`)* | **0.0%** *(HTTP 400: `11.44×` 1M)* | `$0.04207` *(cached; `$0.1581` uncached)* → N/A | `1,733 ms` → N/A | Cache busted on edit | **0 B** *(ships `2.10 MiB`/call)* → overflow |
 | `long-context-128k` *(+ binary `mtime`)* | N/A | **45.8%** *(`p = 0.0005`)* | **52.8%** *(`p = 0.0005`)* | `$0.01556` → `$0.01644` | `1,468 ms` → `1,474 ms` | Truncated (`16.4%` / `1.3%`) | **0 B** *(ships `342–364 KiB`/call)* |
 | `bm25-fixed` *(single-shot)* | **85.7%** | **89.6%** *(`p = 0.0615`)* | **66.7%** *(`p = 0.0005`)* | **`$0.00066`** → **`$0.00105`** | **`873 ms`** → **`1,124 ms`** | `0/6` *(`bm25-static`, no watcher)* | `6.63 MiB` → `104.07 MiB` |
 | `hybrid-open` *(single-shot BM25+E5)* | **88.6%** | **85.4%** *(`p = 0.0185`)* | **72.2%** *(`p = 0.0020`)* | `$0.00078` → `$0.00129` | `882 ms` → `1,170 ms` | `0/6` *(`hybrid-static`, no watcher)* | `14.85 MiB` → `215.41 MiB` |
@@ -43,7 +43,7 @@ All tracks run on the exact same LLM (`deepseek-chat`, `temp = 0.0`) with `$0` l
 | **`kb-rag`** *(black-box REST)* | **97.1%** | **97.9%** *(`100%` `pass^3`)* | **100.0%** *(`100%` `pass^3`)* | `$0.00517` → `$0.00679` | `3,526 ms` → `4,868 ms` | **6/6 strict** *(0 leaks)* | **0 B** → **0 B** *(`<1 s` index; `0/0/0` DB)* |
 
 - **Where baselines tie or beat `kb-rag`:**
-  - `long-context-1m` ties `kb-rag` on `scale_kb_v2` (`97.9%`, `p = 1.0000`) at lower latency (`1,733 ms`) — at `8.1×` higher cached cost (`$0.04207`), `30.6×` uncached cost on edits (`$0.1581`), `1.91 MiB`/call full-vault egress, and `0%` feasibility at `6,557` notes (`11,997,531` verified tokens = `11.44×` 1M).
+  - `long-context-1m` ties `kb-rag` on `scale_kb_v2` (`97.9%`, `p = 1.0000`) at lower latency (`1,733 ms`) — at `8.1×` higher cached cost (`$0.04207`), `30.6×` uncached cost on edits (`$0.1581`), `2.10 MiB`/call line-numbered prompt egress (`1.91 MiB` raw vault), and `0%` feasibility at `6,557` notes (`11,997,531` verified tokens = `11.44×` 1M).
   - `agentic-open` ties `kb-rag` on `obsidian_help_v1` (`100.0%`, `p = 1.0000`) with faster p50 (`3,089 ms` vs. `4,868 ms`) and higher Rubric #3 entailment (`98.4%` vs. `96.4%`), while requiring `215.41 MiB` server-side index storage and `13 min` of MPS embedding (vs. `kb-rag`'s `0 B` server storage and `<1 s` cold indexing), and trailing on `scale_kb_v2` `pass^3` (`75.0%` vs. `100.0%`), `temporal_superseded` (`66.7%` vs. `100.0%`), and `scale_kb_v2` Rubric #3 (`91.3%` vs. `96.1%`).
   - Single-shot `bm25-fixed`/`hybrid-open` are `3–4×` faster and `5–8×` cheaper, but drop to `66.7%`/`72.2%` (`p <= 0.002`) on real-world `obsidian_help_v1` (`20.0%` on multi-doc cross-links).
 

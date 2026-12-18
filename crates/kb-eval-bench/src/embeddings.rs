@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -199,8 +200,10 @@ impl HybridIndex {
                             chunks.len()
                         );
                     }
-                    if let Some(ref p) = cache_path {
-                        let _ = save_embed_cache(p, &vecs);
+                    if let Some(ref p) = cache_path
+                        && let Err(err) = save_embed_cache(p, &vecs)
+                    {
+                        eprintln!("  [warn] failed to persist embed cache {}: {err}", p.display());
                     }
                     vecs
                 }
@@ -324,15 +327,28 @@ fn try_load_embed_cache(path: &Path, expected_count: usize) -> Option<Vec<Vec<f3
 }
 
 fn save_embed_cache(path: &Path, vecs: &[Vec<f32>]) -> Result<()> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let Some(first) = vecs.first() else {
         return Ok(());
     };
+    let expected_dims = first.len();
+    if expected_dims == 0 {
+        bail!("cannot persist empty embedding vectors");
+    }
+    for (idx, v) in vecs.iter().enumerate() {
+        if v.len() != expected_dims {
+            bail!(
+                "non-uniform embedding dimension at index {idx}: got {}, expected {expected_dims}",
+                v.len()
+            );
+        }
+    }
     let count = u32::try_from(vecs.len()).context("too many vectors for cache")?;
-    let dims = u32::try_from(first.len()).context("too many dims for cache")?;
+    let dims = u32::try_from(expected_dims).context("too many dims for cache")?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut buf = Vec::with_capacity(8 + vecs.len() * first.len() * 4);
+    let mut buf = Vec::with_capacity(8 + vecs.len() * expected_dims * 4);
     buf.extend_from_slice(&count.to_le_bytes());
     buf.extend_from_slice(&dims.to_le_bytes());
     for v in vecs {
@@ -340,9 +356,13 @@ fn save_embed_cache(path: &Path, vecs: &[Vec<f32>]) -> Result<()> {
             buf.extend_from_slice(&x.to_le_bytes());
         }
     }
-    let tmp = path.with_extension("bin.tmp");
-    fs::write(&tmp, &buf)?;
-    fs::rename(&tmp, path)?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("embed_cache.bin");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(err) = fs::write(&tmp, &buf).and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 

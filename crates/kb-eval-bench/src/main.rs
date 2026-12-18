@@ -1070,13 +1070,16 @@ async fn main() -> Result<()> {
             });
 
             let out_path = traces_dir.join("judge_rubric3.jsonl");
-            let mut judged: Vec<kb_eval_verifier::Rubric3Record> = if let Some(ref only) = filter_set {
-                let mut existing: Vec<kb_eval_verifier::Rubric3Record> = load_jsonl(&out_path)?;
-                existing.retain(|r| !only.contains(&r.system));
-                existing
-            } else {
-                Vec::new()
-            };
+            let mut judged_map: std::collections::BTreeMap<(String, String), kb_eval_verifier::Rubric3Record> =
+                if filter_set.is_some() && out_path.exists() {
+                    let existing: Vec<kb_eval_verifier::Rubric3Record> = load_jsonl(&out_path)?;
+                    existing
+                        .into_iter()
+                        .map(|r| ((r.system.clone(), r.case_id.clone()), r))
+                        .collect()
+                } else {
+                    std::collections::BTreeMap::new()
+                };
             let sem = Arc::new(Semaphore::new(max_conc));
             for entry in fs::read_dir(&traces_dir)? {
                 let path = entry?.path();
@@ -1132,18 +1135,14 @@ async fn main() -> Result<()> {
                         }
                     });
                 }
-                let mut sys_judged = Vec::new();
                 while let Some(res) = join_set.join_next().await {
                     if let Some(j) = res?? {
-                        sys_judged.push(j);
+                        judged_map.insert((j.system.clone(), j.case_id.clone()), j);
                     }
                 }
-                sys_judged.sort_by(|a, b| a.case_id.cmp(&b.case_id));
-                judged.extend(sys_judged);
             }
-            judged.sort_by(|a, b| a.system.cmp(&b.system).then_with(|| a.case_id.cmp(&b.case_id)));
+            let judged: Vec<kb_eval_verifier::Rubric3Record> = judged_map.into_values().collect();
 
-            let out_path = traces_dir.join("judge_rubric3.jsonl");
             write_jsonl(&out_path, &judged)?;
             println!("Saved {} Rubric #3 verdicts to {}", judged.len(), out_path.display());
             Ok(())

@@ -72,26 +72,45 @@ pub fn fetch_obsidian_help(
 
     let vault_dir = out_dir.join("vault");
     if !vault_dir.exists() {
-        if let Some(ref sha) = target_commit {
-            println!(
-                "Fetching pinned obsidian-help commit {sha} into {}...",
-                vault_dir.display()
-            );
-            fs::create_dir_all(&vault_dir)?;
-            run_git(&vault_dir, &["init", "-q"])?;
-            run_git(&vault_dir, &["remote", "add", "origin", REPO_URL])?;
-            run_git(&vault_dir, &["fetch", "--depth", "1", "origin", sha])?;
-            run_git(&vault_dir, &["checkout", "-q", "FETCH_HEAD"])?;
-        } else {
-            println!("Cloning {REPO_URL} (shallow) into {}...", vault_dir.display());
-            let status = Command::new("git")
-                .args(["clone", "--depth", "1", REPO_URL])
-                .arg(&vault_dir)
-                .status()
-                .context("failed to execute git clone")?;
-            if !status.success() {
-                bail!("git clone failed with status {status}");
+        let tmp_vault_dir = out_dir.join(format!(".vault.tmp.{}", std::process::id()));
+        if tmp_vault_dir.exists() {
+            let _ = fs::remove_dir_all(&tmp_vault_dir);
+        }
+        let fetch_res: Result<()> = (|| {
+            if let Some(ref sha) = target_commit {
+                validate_git_commit_sha(sha)?;
+                println!(
+                    "Fetching pinned obsidian-help commit {sha} into {}...",
+                    vault_dir.display()
+                );
+                fs::create_dir_all(&tmp_vault_dir)?;
+                run_git(&tmp_vault_dir, &["init", "-q"])?;
+                run_git(&tmp_vault_dir, &["remote", "add", "origin", REPO_URL])?;
+                run_git(&tmp_vault_dir, &["fetch", "--depth", "1", "origin", "--", sha])?;
+                run_git(&tmp_vault_dir, &["checkout", "-q", "FETCH_HEAD"])?;
+            } else {
+                println!("Cloning {REPO_URL} (shallow) into {}...", vault_dir.display());
+                let status = Command::new("git")
+                    .args(["clone", "--depth", "1", REPO_URL])
+                    .arg(&tmp_vault_dir)
+                    .status()
+                    .context("failed to execute git clone")?;
+                if !status.success() {
+                    bail!("git clone failed with status {status}");
+                }
             }
+            fs::rename(&tmp_vault_dir, &vault_dir).with_context(|| {
+                format!(
+                    "failed to move fetched vault {} -> {}",
+                    tmp_vault_dir.display(),
+                    vault_dir.display()
+                )
+            })?;
+            Ok(())
+        })();
+        if let Err(err) = fetch_res {
+            let _ = fs::remove_dir_all(&tmp_vault_dir);
+            return Err(err);
         }
     }
 
@@ -240,4 +259,25 @@ pub fn fetch_and_bench_scale(source: &str, out_dir: &Path) -> Result<()> {
         (total_raw_bytes as f64 / 4.0) / 128_000.0
     );
     Ok(())
+}
+
+fn validate_git_commit_sha(sha: &str) -> Result<()> {
+    if !(7..=40).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("invalid git commit SHA '{sha}' (expected 7..=40 ASCII hex characters)");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_sha_validation_blocks_git_flags() {
+        assert!(validate_git_commit_sha("50c20c5bae8441eb229711dd85c52f9c15f4e4b1").is_ok());
+        assert!(validate_git_commit_sha("50c20c5").is_ok());
+        assert!(validate_git_commit_sha("--upload-pack=evil").is_err());
+        assert!(validate_git_commit_sha("-x").is_err());
+        assert!(validate_git_commit_sha("not-a-hex-sha").is_err());
+    }
 }

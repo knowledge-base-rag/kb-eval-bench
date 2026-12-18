@@ -10,6 +10,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import threading
 from typing import Union
 
 import uvicorn
@@ -42,6 +43,7 @@ def create_app(model_name: str, device: str, batch_size: int) -> FastAPI:
     app = FastAPI(title="kb-eval-bench local embedding server")
     resolved_device = resolve_device(device)
     model = SentenceTransformer(model_name, device=resolved_device)
+    encode_lock = threading.Lock()
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -50,12 +52,13 @@ def create_app(model_name: str, device: str, batch_size: int) -> FastAPI:
     @app.post("/v1/embeddings")
     def embeddings(req: EmbedRequest) -> dict:
         texts = [req.input] if isinstance(req.input, str) else list(req.input)
-        vecs = model.encode(
-            texts,
-            batch_size=batch_size,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )
+        with encode_lock:
+            vecs = model.encode(
+                texts,
+                batch_size=batch_size,
+                normalize_embeddings=True,
+                show_progress_bar=False,
+            )
         return {
             "object": "list",
             "model": req.model or model_name,

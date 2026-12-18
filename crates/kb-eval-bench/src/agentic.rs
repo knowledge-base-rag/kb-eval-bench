@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
@@ -6,11 +7,18 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use kb_eval_verifier::{LoadedDocument, SystemAnswer, TokenUsage, load_vault_document};
+use kb_eval_verifier::document::resolve_contained_path;
+use kb_eval_verifier::{
+    AnswerStatus, LoadedDocument, SystemAnswer, TokenUsage, load_vault_document, normalize_rel_path,
+};
 
 use crate::baselines::{BASELINE_CITATION_SYSTEM_PROMPT, parse_baseline_json};
+use crate::chunker::is_ignored_vault_path;
 use crate::embeddings::{EmbeddingClient, HybridIndex};
-use crate::llm::LlmClient;
+use crate::llm::{LlmClient, is_context_length_error};
+
+/// Maximum per-file byte size readable by `read_lines` (guards against multi-hundred-MiB blobs).
+const MAX_READ_LINES_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Default maximum tool-calling turns for the equal-compute `agentic-open` baseline
 /// (matching KB-RAG's ~6-8 turn budget).
@@ -140,7 +148,36 @@ fn execute_read_lines(
     retrieved_set: &mut HashSet<String>,
     retrieved_paths: &mut Vec<String>,
 ) -> String {
-    match load_vault_document(vault_dir, path) {
+    let norm = match normalize_rel_path(path) {
+        Ok(n) => n,
+        Err(err) => return format!("ERROR reading '{path}': {err}"),
+    };
+    if is_ignored_vault_path(&norm) {
+        return format!("ERROR reading '{path}': ignored vault path");
+    }
+    let ext = Path::new(&norm)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "md" | "markdown" | "pdf" | "docx") {
+        return format!("ERROR reading '{path}': unsupported file extension '.{ext}'");
+    }
+    match resolve_contained_path(vault_dir, &norm) {
+        Ok((_, abs_path)) => match fs::metadata(&abs_path) {
+            Ok(meta) if meta.len() > MAX_READ_LINES_FILE_BYTES => {
+                return format!(
+                    "ERROR reading '{path}': file exceeds {} byte read_lines cap",
+                    MAX_READ_LINES_FILE_BYTES
+                );
+            }
+            Ok(_) => {}
+            Err(err) => return format!("ERROR reading '{path}': {err}"),
+        },
+        Err(err) => return format!("ERROR reading '{path}': {err}"),
+    }
+
+    match load_vault_document(vault_dir, &norm) {
         Ok(doc) => {
             if retrieved_set.insert(doc.rel_path.clone()) {
                 retrieved_paths.push(doc.rel_path.clone());
@@ -223,7 +260,26 @@ pub async fn run_agentic_open(
 
     let turns = max_turns.max(1);
     for _turn in 0..turns {
-        let comp = llm.complete_with_tools(&messages, Some(&tools), false).await?;
+        let comp = match llm.complete_with_tools(&messages, Some(&tools), false).await {
+            Ok(c) => c,
+            Err(err) if is_context_length_error(&err) => {
+                let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                return Ok((
+                    SystemAnswer {
+                        status: AnswerStatus::Error,
+                        answer_markdown: String::new(),
+                        citations: Vec::new(),
+                        retrieved_paths,
+                        latency_ms,
+                        usage: total_usage,
+                        raw_error: Some(format!("{err:#}")),
+                        trace_id: None,
+                    },
+                    total_cost,
+                ));
+            }
+            Err(err) => return Err(err),
+        };
         total_usage.add_assign(comp.usage);
         total_cost += comp.cost_usd;
 
@@ -291,10 +347,17 @@ pub async fn run_agentic_open(
                     ),
                     Err(err) => format!("ERROR invalid read_lines arguments: {err}"),
                 },
-                "list_files" => match serde_json::from_str::<ListFilesArgs>(&tc.arguments) {
-                    Ok(args) => execute_list_files(docs, args.prefix.as_deref(), args.limit),
-                    Err(_) => execute_list_files(docs, None, None),
-                },
+                "list_files" => {
+                    let trimmed_args = tc.arguments.trim();
+                    if trimmed_args.is_empty() || trimmed_args == "{}" {
+                        execute_list_files(docs, None, None)
+                    } else {
+                        match serde_json::from_str::<ListFilesArgs>(trimmed_args) {
+                            Ok(args) => execute_list_files(docs, args.prefix.as_deref(), args.limit),
+                            Err(err) => format!("ERROR invalid list_files arguments: {err}"),
+                        }
+                    }
+                }
                 other => format!("ERROR unknown tool '{other}'"),
             };
 
@@ -319,7 +382,26 @@ pub async fn run_agentic_open(
                     "role": "user",
                     "content": "Return ONLY the strict JSON object matching the required schema (status, answer_markdown, citations) using the excerpts already read."
                 }));
-                let synth = llm.complete_with_tools(&messages, None, true).await?;
+                let synth = match llm.complete_with_tools(&messages, None, true).await {
+                    Ok(c) => c,
+                    Err(err) if is_context_length_error(&err) => {
+                        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        return Ok((
+                            SystemAnswer {
+                                status: AnswerStatus::Error,
+                                answer_markdown: String::new(),
+                                citations: Vec::new(),
+                                retrieved_paths,
+                                latency_ms,
+                                usage: total_usage,
+                                raw_error: Some(format!("{err:#}")),
+                                trace_id: None,
+                            },
+                            total_cost,
+                        ));
+                    }
+                    Err(err) => return Err(err),
+                };
                 total_usage.add_assign(synth.usage);
                 total_cost += synth.cost_usd;
                 synth.content.unwrap_or_else(|| txt.clone())
@@ -330,7 +412,26 @@ pub async fn run_agentic_open(
                 "role": "user",
                 "content": "Tool call budget reached. Now synthesize and return ONLY the strict JSON object matching the required schema (status, answer_markdown, citations) based strictly on the excerpts already read."
             }));
-            let synth = llm.complete_with_tools(&messages, None, true).await?;
+            let synth = match llm.complete_with_tools(&messages, None, true).await {
+                Ok(c) => c,
+                Err(err) if is_context_length_error(&err) => {
+                    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    return Ok((
+                        SystemAnswer {
+                            status: AnswerStatus::Error,
+                            answer_markdown: String::new(),
+                            citations: Vec::new(),
+                            retrieved_paths,
+                            latency_ms,
+                            usage: total_usage,
+                            raw_error: Some(format!("{err:#}")),
+                            trace_id: None,
+                        },
+                        total_cost,
+                    ));
+                }
+                Err(err) => return Err(err),
+            };
             total_usage.add_assign(synth.usage);
             total_cost += synth.cost_usd;
             synth.content.unwrap_or_default()
@@ -362,6 +463,15 @@ mod tests {
 
         let err = execute_read_lines(dir.path(), "../secret.md", Some(1), Some(5), &mut set, &mut paths);
         assert!(err.starts_with("ERROR"));
+
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git/config"), "[core]\n").unwrap();
+        let dot_err = execute_read_lines(dir.path(), ".git/config", Some(1), Some(5), &mut set, &mut paths);
+        assert!(dot_err.contains("ignored vault path"));
+
+        fs::write(dir.path().join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let ext_err = execute_read_lines(dir.path(), "image.png", Some(1), Some(5), &mut set, &mut paths);
+        assert!(ext_err.contains("unsupported file extension"));
     }
 
     #[test]
