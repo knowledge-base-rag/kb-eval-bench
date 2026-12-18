@@ -358,7 +358,9 @@ fn build_valid_docx_bytes(blocks: &[DocxBlock<'_>]) -> Result<Vec<u8>> {
     let mut zip = zip::ZipWriter::new(cursor);
     let opts = SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
-        .last_modified_time(zip::DateTime::default());
+        .last_modified_time(zip::DateTime::default())
+        .system(zip::System::Unix)
+        .unix_permissions(0o644);
 
     zip.start_file("[Content_Types].xml", opts)?;
     zip.write_all(content_types.as_bytes())?;
