@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-18",
+  "generated_at": "2026-12-19",
   "dataset": "obsidian_help_v1",
   "bootstrap_resamples": 2000,
   "bootstrap_seed": 42,
-  "total_spend_usd": 1.321881,
+  "total_spend_usd": 1.2715140000000003,
   "systems": [
     {
       "system": "bm25-fixed",
@@ -375,20 +375,20 @@
         "cases": 12,
         "trials": 3,
         "pass_at_1": {
-          "mean": 1.0,
-          "low_95": 1.0,
+          "mean": 0.9722222222222223,
+          "low_95": 0.9166666666666665,
           "high_95": 1.0
         },
         "pass_pow_k": {
-          "mean": 1.0,
-          "low_95": 1.0,
+          "mean": 0.9166666666666666,
+          "low_95": 0.75,
           "high_95": 1.0
         }
       },
-      "total_cost_usd": 0.24430400000000002,
-      "cost_per_verified_answer_usd": 0.006786222222222223,
-      "p50_latency_ms": 4868,
-      "p95_latency_ms": 8480,
+      "total_cost_usd": 0.23191400000000004,
+      "cost_per_verified_answer_usd": 0.006442055555555557,
+      "p50_latency_ms": 3478,
+      "p95_latency_ms": 8885,
       "incremental_update_ms": 150,
       "persisted_server_bytes": 0,
       "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, 0 B customer notes persisted on server)",
@@ -468,14 +468,14 @@
       "system": "kb-rag",
       "judge_model": "agy-run:gemini-4-neon",
       "judged_cases": 18,
-      "total_claims": 138,
-      "entailed_direct": 132,
-      "entailed_computed": 1,
-      "uncited": 0,
-      "unsupported": 5,
+      "total_claims": 151,
+      "entailed_direct": 146,
+      "entailed_computed": 0,
+      "uncited": 2,
+      "unsupported": 3,
       "contradicted": 0,
-      "claim_entailment_rate": 0.9637681159420289,
-      "claim_citation_coverage": 1.0
+      "claim_entailment_rate": 0.9668874172185431,
+      "claim_citation_coverage": 0.9867549668874173
     }
   ]
 }

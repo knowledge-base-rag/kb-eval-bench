@@ -46,12 +46,12 @@ All tracks run on the exact same LLM (`deepseek-chat`, `temp = 0.0`) with `$0` l
 | `bm25-fixed` *(single-shot)* | **85.7%** | **89.6%** *(`p = 0.0615`)* | **66.7%** *(`p = 0.0005`)* | **`$0.00066`** → **`$0.00105`** | **`873 ms`** → **`1,124 ms`** | `0/6` *(`bm25-static`, no watcher)* | `6.63 MiB` → `104.07 MiB` |
 | `hybrid-open` *(single-shot BM25+E5)* | **88.6%** | **85.4%** *(`p = 0.0185`)* | **72.2%** *(`p = 0.0020`)* | `$0.00078` → `$0.00129` | `882 ms` → `1,170 ms` | `0/6` *(`hybrid-static`, no watcher)* | `14.85 MiB` → `215.41 MiB` |
 | `agentic-open` *(equal-compute multi-step)* | N/A | **93.8%** *(`p = 0.2694`; `75%` `pass^3`)* | **100.0%** *(`p = 1.0000`; `100%` `pass^3`)* | `$0.00460` → `$0.00656` | `3,413 ms` → `3,089 ms` | Static index unless watched | `14.85 MiB` → `215.41 MiB` *(`13 min` embed)* |
-| **`kb-rag`** *(black-box REST)* | **97.1%** | **97.9%** *(`100%` `pass^3`)* | **100.0%** *(`100%` `pass^3`)* | `$0.00517` → `$0.00679` | `3,526 ms` → `4,868 ms` | **6/6 strict** *(0 leaks)* | **0 B** → **0 B** *(`<1 s` index; `0/0/0` DB)* |
+| **`kb-rag`** *(black-box REST)* | **97.1%** | **97.9%** *(`100%` `pass^3`)* | **100.0%** *(`91.7%` `pass^3`)* | `$0.00553` → `$0.00644` | `3,049 ms` → `3,478 ms` | **6/6 strict** *(0 leaks)* | **0 B** → **0 B** *(`<1 s` index; `0/0/0` DB)* |
 
 - **Where baselines tie or beat `kb-rag`:**
-  - `long-context-1m` ties `kb-rag` on `scale_kb_v2` (`97.9%`, `p = 1.0000`) at lower latency (`1,733 ms`) — at `8.1×` higher cached cost (`$0.04207`), `30.6×` uncached cost on edits (`$0.1581`), `2.10 MiB`/call line-numbered prompt egress (`1.91 MiB` raw vault), and `0%` feasibility at `6,557` notes (`11,997,531` verified tokens = `11.44×` 1M).
-  - `agentic-open` ties `kb-rag` on `obsidian_help_v1` (`100.0%`, `p = 1.0000`) with faster p50 (`3,089 ms` vs. `4,868 ms`) and higher Rubric #3 entailment (`98.4%` vs. `96.4%`), while requiring `215.41 MiB` server-side index storage and `13 min` of MPS embedding (vs. `kb-rag`'s `0 B` server storage and `<1 s` cold indexing), and trailing on `scale_kb_v2` `pass^3` (`75.0%` vs. `100.0%`), `temporal_superseded` (`66.7%` vs. `100.0%`), and `scale_kb_v2` Rubric #3 (`91.3%` vs. `96.1%`).
-  - Single-shot `bm25-fixed`/`hybrid-open` are `3–4×` faster and `5–8×` cheaper, but drop to `66.7%`/`72.2%` (`p <= 0.002`) on real-world `obsidian_help_v1` (`20.0%` on multi-doc cross-links).
+  - `long-context-1m` ties `kb-rag` on `scale_kb_v2` (`97.9%`, `p = 1.0000`) at lower latency (`1,733 ms`) — at `7.6×` higher cached cost (`$0.04207`), `28.6×` uncached cost on edits (`$0.1581`), `2.10 MiB`/call line-numbered prompt egress (`1.91 MiB` raw vault), lower Rubric #3 entailment (`98.6%` vs. `kb-rag`'s `100.0%`), and `0%` feasibility at `6,557` notes (`11,997,531` verified tokens = `11.44×` 1M).
+  - `agentic-open` ties `kb-rag` on `obsidian_help_v1` (`100.0%`, `p = 1.0000`) with slightly lower p50 (`3,089 ms` vs. `3,478 ms`), higher `pass^3` (`100.0%` vs. `91.7%`), and higher Rubric #3 entailment (`98.4%` vs. `96.7%`), while costing slightly more per verified answer (`$0.00656` vs. `$0.00644`), requiring `215.41 MiB` server-side index storage and `13 min` of MPS embedding (vs. `kb-rag`'s `0 B` server storage and `<1 s` cold indexing), and trailing on `scale_kb_v2` `pass^3` (`75.0%` vs. `100.0%`), `temporal_superseded` (`66.7%` vs. `100.0%`), p50/p95 latency (`3,413 / 8,853 ms` vs. `3,049 / 6,620 ms`), and `scale_kb_v2` Rubric #3 (`91.3%` vs. `100.0%`).
+  - Single-shot `bm25-fixed`/`hybrid-open` are `3–3.5×` faster and `5–8×` cheaper, but drop to `66.7%`/`72.2%` (`p <= 0.002`) on real-world `obsidian_help_v1` (`20.0%` on multi-doc cross-links).
 
 ---
 
@@ -64,7 +64,7 @@ uv run --with sentence-transformers --with fastapi --with uvicorn \
   python scripts/local_embed_server.py --port 18090 --device auto --batch-size 128
 ```
 
-### 2. Run Real-World `obsidian_help_v1` (`6,557` Notes, `~$1.32` Total Across All 6 Tracks)
+### 2. Run Real-World `obsidian_help_v1` (`6,557` Notes, `~$1.27` Total Across All 6 Tracks)
 
 ```bash
 export KB_BENCH_LLM_BASE_URL="https://api.deepseek.com/v1"
@@ -110,7 +110,7 @@ cargo run --release -p kb-eval-bench -- judge \
 cargo run --release -p kb-eval-bench -- report \
   --results-dir results/obsidian_help_v1 \
   --dataset-name obsidian_help_v1 \
-  --date 2026-12-18
+  --date 2026-12-19
 ```
 
 ### 3. Run `scale_kb_v2` (`1,240` Synthetic Notes, incl. `agentic-open` & Sequential `long-context-1m`)

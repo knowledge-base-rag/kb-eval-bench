@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-18",
+  "generated_at": "2026-12-19",
   "dataset": "scale_kb_v2",
   "bootstrap_resamples": 2000,
   "bootstrap_seed": 42,
-  "total_spend_usd": 3.248882,
+  "total_spend_usd": 3.2549010000000003,
   "systems": [
     {
       "system": "bm25-fixed",
@@ -321,16 +321,16 @@
         "high_95": 1.0
       },
       "quote_alignment_rate": {
-        "mean": 1.0,
-        "low_95": 1.0,
+        "mean": 0.9722222222222222,
+        "low_95": 0.9166666666666666,
         "high_95": 1.0
       },
-      "window_alignment_rate": 1.0,
+      "window_alignment_rate": 0.9722222222222222,
       "keypoint_exact_rate": 0.9722222222222222,
       "retrieval_recall": 0.9722222222222222,
       "synth_given_ret": 1.0,
       "false_answer_rate": 0.0,
-      "false_refusal_rate": 0.0,
+      "false_refusal_rate": 0.027777777777777776,
       "reliability": {
         "cases": 12,
         "trials": 3,
@@ -345,10 +345,10 @@
           "high_95": 1.0
         }
       },
-      "total_cost_usd": 0.2431579999999999,
-      "cost_per_verified_answer_usd": 0.005173574468085104,
-      "p50_latency_ms": 3526,
-      "p95_latency_ms": 6560,
+      "total_cost_usd": 0.259977,
+      "cost_per_verified_answer_usd": 0.005531425531914894,
+      "p50_latency_ms": 3049,
+      "p95_latency_ms": 6620,
       "incremental_update_ms": 150,
       "persisted_server_bytes": 0,
       "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, 0 B customer notes persisted on server)",
@@ -396,7 +396,7 @@
       "phase1_passed": 6,
       "phase2_passed": 6,
       "stale_fact_leaks": 0,
-      "total_cost_usd": 0.051549
+      "total_cost_usd": 0.046182
     }
   ],
   "rubric3": [
@@ -469,13 +469,13 @@
       "system": "kb-rag",
       "judge_model": "agy-run:gemini-4-neon",
       "judged_cases": 20,
-      "total_claims": 77,
-      "entailed_direct": 66,
-      "entailed_computed": 8,
+      "total_claims": 87,
+      "entailed_direct": 78,
+      "entailed_computed": 9,
       "uncited": 0,
-      "unsupported": 3,
+      "unsupported": 0,
       "contradicted": 0,
-      "claim_entailment_rate": 0.961038961038961,
+      "claim_entailment_rate": 1.0,
       "claim_citation_coverage": 1.0
     }
   ]
