@@ -301,7 +301,18 @@ pub fn compute_benchmark_summary(
         let cost_stats = compute_cost_predictability(&trial1_costs);
         let uncached_trial1_cost: f64 = trial1
             .iter()
-            .map(|r| estimate_uncached_cost_usd(&r.model, r.answer.usage))
+            .map(|r| {
+                // Local loopback endpoints (e.g., Ollama running bare open-weight IDs like
+                // `qwen2.5:7b`) record `estimated_cost_usd == 0.0` with non-zero token usage;
+                // preserve `$0.0` uncached cost instead of applying cloud rate cards.
+                if r.estimated_cost_usd == 0.0
+                    && (r.answer.usage.prompt_tokens > 0 || r.answer.usage.completion_tokens > 0)
+                {
+                    0.0
+                } else {
+                    estimate_uncached_cost_usd(&r.model, r.answer.usage)
+                }
+            })
             .sum();
         let uncached_cost_per_verified_answer_usd = if verified_count == 0 {
             0.0
@@ -817,5 +828,22 @@ mod tests {
         let md = render_results_markdown(&summary);
         assert!(md.contains("Reasoning Token Budget & Tail Predictability"));
         assert!(md.contains("long-context-1m-reasoner"));
+
+        // Local Ollama trace with bare model ID (`qwen2.5:7b`) and $0.0 estimated_cost_usd
+        // must keep $0.0 uncached_cost_per_verified_answer_usd rather than cloud Qwen rates.
+        let o1 = sample_trace("bm25-fixed-ollama", "qwen2.5:7b", "c1", true, 0, 0.0);
+        fs::write(
+            traces_dir.join("bm25-fixed-ollama.jsonl"),
+            format!("{}\n", serde_json::to_string(&o1).unwrap()),
+        )
+        .unwrap();
+        let summary2 = compute_benchmark_summary(dir.path(), "pdf_docx_v1", "2026-12-22").unwrap();
+        let ollama_sys = summary2
+            .systems
+            .iter()
+            .find(|s| s.system == "bm25-fixed-ollama")
+            .unwrap();
+        assert_eq!(ollama_sys.cost_per_verified_answer_usd, 0.0);
+        assert_eq!(ollama_sys.uncached_cost_per_verified_answer_usd, 0.0);
     }
 }

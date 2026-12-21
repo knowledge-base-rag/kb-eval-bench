@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use kb_eval_verifier::{
-    REASONING_MODEL_MIN_MAX_TOKENS, TokenUsage, estimate_cost_usd_for_endpoint, is_openai_fixed_temperature_model,
-    is_reasoning_model,
+    REASONING_MODEL_MIN_MAX_TOKENS, TokenUsage, estimate_cost_usd_for_endpoint, is_loopback_base_url,
+    is_openai_fixed_temperature_model, is_reasoning_model,
 };
 
 /// Thread-safe spend cap enforcing `--max-budget-usd` strictly across concurrent workers.
@@ -194,7 +194,9 @@ impl LlmClient {
     }
 
     pub async fn complete_json(&self, system_prompt: &str, user_prompt: &str) -> Result<ChatCompletion> {
-        self.budget.check_before_call()?;
+        if !is_loopback_base_url(&self.cfg.base_url) {
+            self.budget.check_before_call()?;
+        }
 
         let base = self.cfg.base_url.trim_end_matches('/');
         let url = if base.ends_with("/chat/completions") {
@@ -267,7 +269,9 @@ impl LlmClient {
         tools: Option<&[Value]>,
         force_json: bool,
     ) -> Result<ToolChatCompletion> {
-        self.budget.check_before_call()?;
+        if !is_loopback_base_url(&self.cfg.base_url) {
+            self.budget.check_before_call()?;
+        }
 
         let base = self.cfg.base_url.trim_end_matches('/');
         let url = if base.ends_with("/chat/completions") {
@@ -541,7 +545,8 @@ mod tests {
             captured_headers
         });
 
-        let budget = BudgetGuard::new(1.0);
+        // Zero-dollar budget cap (`--max-budget-usd 0`) still allows $0 local loopback inference.
+        let budget = BudgetGuard::new(0.0);
         let client = LlmClient::new(
             LlmConfig {
                 base_url: format!("http://{addr}/v1"),

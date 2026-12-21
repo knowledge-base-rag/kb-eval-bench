@@ -294,14 +294,16 @@ Files are mutated on disk mid-benchmark and re-queried after `250–400 ms`. Sta
   cargo run --release -p kb-eval-bench -- generate-pdf-docx-v1 \
     --out-dir datasets/pdf_docx_v1 --verify-manifest
 
-  # 2. Run zero-cloud open-weight baselines against local Ollama (no API key, $0.00 spend)
+  # 2. Run zero-cloud open-weight baselines against local Ollama into an isolated output dir ($0.00 spend)
+  # Add `hybrid-open` with `--embed-url http://127.0.0.1:18090/v1` when the local E5 server is running.
   cargo run --release -p kb-eval-bench -- run \
     --dataset-dir datasets/pdf_docx_v1 \
-    --out-dir results/pdf_docx_v1 \
-    --systems bm25-fixed,hybrid-open,long-context-128k \
+    --out-dir results/pdf_docx_v1_ollama \
+    --systems bm25-fixed,long-context-128k \
     --system-suffix -ollama-qwen2.5-7b \
     --base-url http://127.0.0.1:11434/v1 \
     --llm-model qwen2.5:7b \
+    --max-budget-usd 0 \
     --pass-k 1 \
     --concurrency 1
   ```

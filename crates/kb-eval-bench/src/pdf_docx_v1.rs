@@ -968,5 +968,34 @@ mod tests {
         assert!(!all_text.contains("siac"));
         assert!(!all_text.contains("rdma"));
         assert!(!all_text.contains("singapore"));
+
+        // Verify every case gold_source_path resolves to an extractable file in the generated vault.
+        let cases = build_pdf_docx_v1_cases();
+        for c in &cases {
+            for p in &c.gold_source_paths {
+                let doc = load_vault_document(&vault, p).unwrap();
+                assert!(doc.extractable, "gold source {p} must be extractable");
+            }
+        }
+
+        // Verify checked-in `datasets/pdf_docx_v1/{manifest.json,cases.jsonl}` match generator output.
+        let ds_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("datasets/pdf_docx_v1");
+        let checked_in_manifest: PdfDocxV1Manifest =
+            serde_json::from_str(&fs::read_to_string(ds_dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(
+            checked_in_manifest.vault_tree_blake3, m1.vault_tree_blake3,
+            "checked-in datasets/pdf_docx_v1/manifest.json BLAKE3 must match generator output"
+        );
+        let checked_in_cases_raw = fs::read_to_string(ds_dir.join("cases.jsonl")).unwrap();
+        let generated_cases_raw = fs::read_to_string(d1.path().join("cases.jsonl")).unwrap();
+        assert_eq!(
+            checked_in_cases_raw, generated_cases_raw,
+            "checked-in datasets/pdf_docx_v1/cases.jsonl must match generator output"
+        );
     }
 }

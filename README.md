@@ -170,14 +170,16 @@ KB_BENCH_LLM_MODEL="deepseek-reasoner" cargo run --release -p kb-eval-bench -- r
 cargo run --release -p kb-eval-bench -- generate-pdf-docx-v1 \
   --out-dir datasets/pdf_docx_v1 --verify-manifest
 
-# Zero-cloud Local Ollama run (no API key required on 127.0.0.1/localhost, $0.00 recorded spend)
+# Zero-cloud Local Ollama run (no API key required on 127.0.0.1/localhost, $0.00 spend, isolated out-dir)
+# Add `hybrid-open` with `--embed-url http://127.0.0.1:18090/v1` when the local E5 server is running.
 cargo run --release -p kb-eval-bench -- run \
   --dataset-dir datasets/pdf_docx_v1 \
-  --out-dir results/pdf_docx_v1 \
-  --systems bm25-fixed,hybrid-open,long-context-128k \
+  --out-dir results/pdf_docx_v1_ollama \
+  --systems bm25-fixed,long-context-128k \
   --system-suffix -ollama-qwen2.5-7b \
   --base-url http://127.0.0.1:11434/v1 \
   --llm-model qwen2.5:7b \
+  --max-budget-usd 0 \
   --pass-k 1 \
   --concurrency 1
 ```
