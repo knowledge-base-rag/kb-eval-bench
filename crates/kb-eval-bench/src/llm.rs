@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use kb_eval_verifier::{
-    REASONING_MODEL_MIN_MAX_TOKENS, TokenUsage, estimate_cost_usd, is_openai_fixed_temperature_model,
-    is_reasoning_model,
+    REASONING_MODEL_MIN_MAX_TOKENS, TokenUsage, estimate_cost_usd_for_endpoint, is_loopback_base_url,
+    is_openai_fixed_temperature_model, is_reasoning_model,
 };
 
 /// Thread-safe spend cap enforcing `--max-budget-usd` strictly across concurrent workers.
@@ -194,7 +194,9 @@ impl LlmClient {
     }
 
     pub async fn complete_json(&self, system_prompt: &str, user_prompt: &str) -> Result<ChatCompletion> {
-        self.budget.check_before_call()?;
+        if !is_loopback_base_url(&self.cfg.base_url) {
+            self.budget.check_before_call()?;
+        }
 
         let base = self.cfg.base_url.trim_end_matches('/');
         let url = if base.ends_with("/chat/completions") {
@@ -211,13 +213,11 @@ impl LlmClient {
 
         let mut last_err = None;
         for attempt in 0..3u32 {
-            let resp = self
-                .http
-                .post(&url)
-                .bearer_auth(&self.cfg.api_key)
-                .json(&payload)
-                .send()
-                .await;
+            let mut req = self.http.post(&url).json(&payload);
+            if !self.cfg.api_key.trim().is_empty() {
+                req = req.bearer_auth(&self.cfg.api_key);
+            }
+            let resp = req.send().await;
 
             match resp {
                 Ok(r) if r.status().is_success() => {
@@ -228,7 +228,7 @@ impl LlmClient {
                         .and_then(|c| c.message.content.clone())
                         .unwrap_or_default();
                     let usage = parse_usage(&parsed.usage);
-                    let cost_usd = estimate_cost_usd(&self.cfg.model, usage);
+                    let cost_usd = estimate_cost_usd_for_endpoint(&self.cfg.base_url, &self.cfg.model, usage);
                     self.budget.record_cost(cost_usd);
                     return Ok(ChatCompletion {
                         content,
@@ -269,7 +269,9 @@ impl LlmClient {
         tools: Option<&[Value]>,
         force_json: bool,
     ) -> Result<ToolChatCompletion> {
-        self.budget.check_before_call()?;
+        if !is_loopback_base_url(&self.cfg.base_url) {
+            self.budget.check_before_call()?;
+        }
 
         let base = self.cfg.base_url.trim_end_matches('/');
         let url = if base.ends_with("/chat/completions") {
@@ -282,13 +284,11 @@ impl LlmClient {
 
         let mut last_err = None;
         for attempt in 0..3u32 {
-            let resp = self
-                .http
-                .post(&url)
-                .bearer_auth(&self.cfg.api_key)
-                .json(&payload)
-                .send()
-                .await;
+            let mut req = self.http.post(&url).json(&payload);
+            if !self.cfg.api_key.trim().is_empty() {
+                req = req.bearer_auth(&self.cfg.api_key);
+            }
+            let resp = req.send().await;
 
             match resp {
                 Ok(r) if r.status().is_success() => {
@@ -312,7 +312,7 @@ impl LlmClient {
                         None => (None, None, Vec::new()),
                     };
                     let usage = parse_usage(&parsed.usage);
-                    let cost_usd = estimate_cost_usd(&self.cfg.model, usage);
+                    let cost_usd = estimate_cost_usd_for_endpoint(&self.cfg.base_url, &self.cfg.model, usage);
                     self.budget.record_cost(cost_usd);
                     return Ok(ToolChatCompletion {
                         content,
@@ -441,5 +441,161 @@ mod tests {
             o4["max_completion_tokens"].as_u64(),
             Some(u64::from(REASONING_MODEL_MIN_MAX_TOKENS))
         );
+    }
+
+    #[tokio::test]
+    async fn ollama_loopback_endpoint_runs_zero_cloud_without_api_key_and_records_zero_cost() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback mock Ollama");
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut captured_headers = Vec::new();
+            for req_idx in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept mock Ollama connection");
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut content_len = 0usize;
+                let mut header_end = None;
+                loop {
+                    let n = stream.read(&mut chunk).expect("read request");
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr_str = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr_str.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                let hdr_text = String::from_utf8_lossy(&raw[..header_end.unwrap_or(raw.len())]).into_owned();
+                captured_headers.push(hdr_text);
+
+                let body = if req_idx == 0 {
+                    json!({
+                        "id": "chatcmpl-ollama-1",
+                        "object": "chat.completion",
+                        "model": "qwen2.5:7b",
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "{\"status\":\"grounded\",\"answer_markdown\":\"Verified $192.6M\",\"citations\":[]}"
+                            },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 1240,
+                            "completion_tokens": 48
+                        }
+                    })
+                } else {
+                    json!({
+                        "id": "chatcmpl-ollama-2",
+                        "object": "chat.completion",
+                        "model": "qwen2.5:7b",
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call_ollama_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "search_chunks",
+                                        "arguments": "{\"query\":\"meridian revenue\"}"
+                                    }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 980,
+                            "completion_tokens": 32
+                        }
+                    })
+                }
+                .to_string();
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).expect("write mock response");
+            }
+            captured_headers
+        });
+
+        // Zero-dollar budget cap (`--max-budget-usd 0`) still allows $0 local loopback inference.
+        let budget = BudgetGuard::new(0.0);
+        let client = LlmClient::new(
+            LlmConfig {
+                base_url: format!("http://{addr}/v1"),
+                model: "qwen2.5:7b".to_owned(),
+                api_key: String::new(),
+            },
+            budget.clone(),
+        )
+        .expect("build loopback Ollama client");
+
+        // 1. Single-shot JSON completion without API key
+        let comp = client
+            .complete_json("Return JSON.", "What was FY2025 cloud revenue?")
+            .await
+            .expect("Ollama complete_json succeeds");
+        assert!(comp.content.contains("$192.6M"));
+        assert_eq!(comp.usage.prompt_tokens, 1240);
+        assert_eq!(comp.cost_usd, 0.0);
+
+        // 2. Multi-step tool-calling completion without API key
+        let tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "search_chunks",
+                "description": "Search chunks",
+                "parameters": { "type": "object", "properties": { "query": { "type": "string" } } }
+            }
+        })];
+        let msgs = vec![json!({"role": "user", "content": "Search Meridian revenue"})];
+        let tool_comp = client
+            .complete_with_tools(&msgs, Some(&tools), false)
+            .await
+            .expect("Ollama complete_with_tools succeeds");
+        assert_eq!(tool_comp.tool_calls.len(), 1);
+        assert_eq!(tool_comp.tool_calls[0].name, "search_chunks");
+        assert_eq!(tool_comp.cost_usd, 0.0);
+        assert_eq!(budget.spent_usd(), 0.0);
+
+        let headers = server.join().expect("mock server thread finished");
+        assert_eq!(headers.len(), 2);
+        for hdr in &headers {
+            assert!(
+                hdr.starts_with("POST /v1/chat/completions "),
+                "expected OpenAI-compatible Ollama path, got: {hdr}"
+            );
+            assert!(
+                !hdr.to_ascii_lowercase().contains("authorization:"),
+                "must omit Authorization header when local Ollama api_key is empty"
+            );
+        }
     }
 }

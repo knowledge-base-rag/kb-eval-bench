@@ -9,6 +9,7 @@ mod fetch_scale;
 mod judge;
 mod llm;
 mod mutation;
+mod pdf_docx_v1;
 mod report;
 mod scale_v2;
 
@@ -23,7 +24,7 @@ use clap::{Parser, Subcommand};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use kb_eval_verifier::{EvalCase, MutationCase, TraceRecord, verify_case};
+use kb_eval_verifier::{EvalCase, MutationCase, TraceRecord, is_loopback_base_url, verify_case};
 
 use crate::adapter::{AdapterConfig, BlackBoxAdapter};
 use crate::agentic::{DEFAULT_AGENTIC_MAX_TURNS, run_agentic_open};
@@ -92,8 +93,13 @@ enum Commands {
         #[arg(long)]
         adapter: Vec<PathBuf>,
 
-        /// OpenAI-compatible LLM base URL for baselines.
-        #[arg(long, env = "KB_BENCH_LLM_BASE_URL", default_value = "https://api.deepseek.com/v1")]
+        /// OpenAI-compatible LLM base URL for baselines (e.g. `https://api.deepseek.com/v1` or local Ollama `http://127.0.0.1:11434/v1`).
+        #[arg(
+            long,
+            alias = "base-url",
+            env = "KB_BENCH_LLM_BASE_URL",
+            default_value = "https://api.deepseek.com/v1"
+        )]
         llm_base_url: String,
 
         /// LLM model ID for baselines.
@@ -157,7 +163,12 @@ enum Commands {
         #[arg(long)]
         live_vault_dir: Option<PathBuf>,
 
-        #[arg(long, env = "KB_BENCH_LLM_BASE_URL", default_value = "https://api.deepseek.com/v1")]
+        #[arg(
+            long,
+            alias = "base-url",
+            env = "KB_BENCH_LLM_BASE_URL",
+            default_value = "https://api.deepseek.com/v1"
+        )]
         llm_base_url: String,
 
         #[arg(long, env = "KB_BENCH_LLM_MODEL", default_value = "deepseek-chat")]
@@ -272,6 +283,17 @@ enum Commands {
         #[arg(long)]
         verify_manifest: bool,
     },
+
+    /// Deterministically generate the 15-file digital PDF & DOCX verification corpus (`datasets/pdf_docx_v1`).
+    GeneratePdfDocxV1 {
+        #[arg(long, default_value = "datasets/pdf_docx_v1")]
+        out_dir: PathBuf,
+
+        /// Verify generated vault BLAKE3 tree hash against an existing `manifest.json`
+        /// instead of overwriting `cases.jsonl`/`manifest.json`.
+        #[arg(long)]
+        verify_manifest: bool,
+    },
 }
 
 #[tokio::main]
@@ -346,9 +368,10 @@ async fn main() -> Result<()> {
             let mut metas = load_existing_meta(&out_dir)?;
 
             if !sys_list.is_empty() {
-                if llm_api_key.trim().is_empty() {
+                if llm_api_key.trim().is_empty() && !is_loopback_base_url(&llm_base_url) {
                     bail!(
-                        "KB_BENCH_LLM_API_KEY / --llm-api-key is required to run live baselines ({:?})",
+                        "KB_BENCH_LLM_API_KEY / --llm-api-key is required for remote endpoints ({}) when running live baselines ({:?}); local loopback endpoints like Ollama (`http://127.0.0.1:11434/v1`) require no API key",
+                        llm_base_url,
                         sys_list
                     );
                 }
@@ -975,8 +998,10 @@ async fn main() -> Result<()> {
 
             let mut all_new = Vec::new();
             if !sys_list.is_empty() {
-                if llm_api_key.trim().is_empty() {
-                    bail!("KB_BENCH_LLM_API_KEY / --llm-api-key required for baseline mutation run");
+                if llm_api_key.trim().is_empty() && !is_loopback_base_url(&llm_base_url) {
+                    bail!(
+                        "KB_BENCH_LLM_API_KEY / --llm-api-key required for remote endpoint ({llm_base_url}) during baseline mutation run"
+                    );
                 }
                 let llm = LlmClient::new(
                     LlmConfig {
@@ -1238,6 +1263,41 @@ async fn main() -> Result<()> {
             println!("  mutations_tree_blake3: {}", generated.mutations_tree_blake3);
             Ok(())
         }
+
+        Commands::GeneratePdfDocxV1 {
+            out_dir,
+            verify_manifest,
+        } => {
+            let generated = pdf_docx_v1::generate_pdf_docx_v1(&out_dir, !verify_manifest)?;
+            if verify_manifest {
+                let manifest_path = out_dir.join("manifest.json");
+                let raw = fs::read_to_string(&manifest_path)
+                    .with_context(|| format!("missing manifest {}", manifest_path.display()))?;
+                let expected: pdf_docx_v1::PdfDocxV1Manifest = serde_json::from_str(&raw)?;
+                if generated.vault_tree_blake3 != expected.vault_tree_blake3 {
+                    bail!(
+                        "manifest hash mismatch! expected vault={}, got vault={}",
+                        expected.vault_tree_blake3,
+                        generated.vault_tree_blake3
+                    );
+                }
+                println!("Verified pdf_docx_v1 manifest BLAKE3 hash cleanly.");
+            }
+            println!(
+                "Generated {} ({} files: {} digital pdf, {} scanned pdf trap, {} docx; {:.1} KiB raw; ~{} est prompt tokens; {} cases incl. {} traps)",
+                generated.dataset,
+                generated.vault_file_count,
+                generated.digital_pdf_files,
+                generated.scanned_pdf_files,
+                generated.docx_files,
+                generated.raw_vault_bytes as f64 / 1024.0,
+                generated.estimated_prompt_tokens,
+                generated.total_cases,
+                generated.unanswerable_cases
+            );
+            println!("  vault_tree_blake3: {}", generated.vault_tree_blake3);
+            Ok(())
+        }
     }
 }
 
@@ -1262,6 +1322,13 @@ fn ensure_vault_dir_exists(dataset_dir: &Path, vault_dir: &Path) -> Result<()> {
             if dataset_dir.to_string_lossy().contains("obsidian_help") {
                 bail!(
                     "vault directory '{}' not found; fetch it first with `kb-eval-bench fetch-obsidian-help --out-dir {} --verify-manifest`",
+                    vault_dir.display(),
+                    dataset_dir.display()
+                );
+            }
+            if dataset_dir.to_string_lossy().contains("pdf_docx") {
+                bail!(
+                    "vault directory '{}' not found; generate it first with `kb-eval-bench generate-pdf-docx-v1 --out-dir {} --verify-manifest`",
                     vault_dir.display(),
                     dataset_dir.display()
                 );

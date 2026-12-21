@@ -9,8 +9,9 @@ pub mod verifier;
 
 pub use document::{DocKind, LoadedDocument, load_vault_document, normalize_rel_path};
 pub use pricing::{
-    ModelPricing, REASONING_MODEL_MIN_MAX_TOKENS, estimate_cost_usd, estimate_uncached_cost_usd,
-    is_deepseek_thinking_model, is_openai_fixed_temperature_model, is_reasoning_model, pricing_for_model,
+    ModelPricing, REASONING_MODEL_MIN_MAX_TOKENS, estimate_cost_usd, estimate_cost_usd_for_endpoint,
+    estimate_uncached_cost_usd, is_deepseek_thinking_model, is_loopback_base_url, is_openai_fixed_temperature_model,
+    is_reasoning_model, pricing_for_model,
 };
 pub use schema::*;
 pub use stats::{

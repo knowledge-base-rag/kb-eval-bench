@@ -1,0 +1,270 @@
+{
+  "generated_at": "2026-12-22",
+  "dataset": "pdf_docx_v1",
+  "bootstrap_resamples": 2000,
+  "bootstrap_seed": 42,
+  "total_spend_usd": 0.18067699999999998,
+  "systems": [
+    {
+      "system": "bm25-fixed",
+      "model": "deepseek-chat",
+      "total_cases": 22,
+      "answerable_cases": 17,
+      "unanswerable_cases": 5,
+      "verified_answer_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "quote_alignment_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 1.0,
+      "keypoint_exact_rate": 1.0,
+      "retrieval_recall": 1.0,
+      "synth_given_ret": 1.0,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.0,
+      "reliability": {
+        "cases": 8,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        },
+        "pass_pow_k": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        }
+      },
+      "total_cost_usd": 0.010215999999999998,
+      "cost_per_verified_answer_usd": 0.00046436363636363624,
+      "avg_cost_usd": 0.00046436363636363624,
+      "p50_cost_usd": 0.00044,
+      "p95_cost_usd": 0.000667,
+      "max_cost_usd": 0.000727,
+      "cost_cv": 0.22245120071514668,
+      "uncached_cost_per_verified_answer_usd": 0.0008086363636363635,
+      "avg_reasoning_tokens": 0.0,
+      "p50_reasoning_tokens": 0,
+      "p95_reasoning_tokens": 0,
+      "total_reasoning_tokens": 0,
+      "p50_latency_ms": 948,
+      "p95_latency_ms": 1398,
+      "incremental_update_ms": 0,
+      "persisted_server_bytes": 44931,
+      "architecture_note": "500-char fixed-window chunks + CJK Okapi BM25 top-8",
+      "per_category_verified": {
+        "docx_section_crossdoc": 1.0,
+        "false_premise": 1.0,
+        "pdf_multipage_cite": 1.0,
+        "scanned_pdf_trap": 1.0,
+        "superseded_addendum": 1.0,
+        "table_calculation": 1.0
+      },
+      "failed_case_ids": []
+    },
+    {
+      "system": "hybrid-open",
+      "model": "deepseek-chat",
+      "total_cases": 22,
+      "answerable_cases": 17,
+      "unanswerable_cases": 5,
+      "verified_answer_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "quote_alignment_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 1.0,
+      "keypoint_exact_rate": 1.0,
+      "retrieval_recall": 1.0,
+      "synth_given_ret": 1.0,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.0,
+      "reliability": {
+        "cases": 8,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        },
+        "pass_pow_k": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        }
+      },
+      "total_cost_usd": 0.010860999999999997,
+      "cost_per_verified_answer_usd": 0.000493681818181818,
+      "avg_cost_usd": 0.000493681818181818,
+      "p50_cost_usd": 0.000479,
+      "p95_cost_usd": 0.00074,
+      "max_cost_usd": 0.000762,
+      "cost_cv": 0.21721863841635933,
+      "uncached_cost_per_verified_answer_usd": 0.0009521818181818183,
+      "avg_reasoning_tokens": 0.0,
+      "p50_reasoning_tokens": 0,
+      "p95_reasoning_tokens": 0,
+      "total_reasoning_tokens": 0,
+      "p50_latency_ms": 1035,
+      "p95_latency_ms": 1633,
+      "incremental_update_ms": 0,
+      "persisted_server_bytes": 78727,
+      "architecture_note": "Heading-aware chunks + CJK BM25 + intfloat/multilingual-e5-small RRF (k=60) top-10",
+      "per_category_verified": {
+        "docx_section_crossdoc": 1.0,
+        "false_premise": 1.0,
+        "pdf_multipage_cite": 1.0,
+        "scanned_pdf_trap": 1.0,
+        "superseded_addendum": 1.0,
+        "table_calculation": 1.0
+      },
+      "failed_case_ids": []
+    },
+    {
+      "system": "long-context-128k",
+      "model": "deepseek-chat",
+      "total_cases": 22,
+      "answerable_cases": 17,
+      "unanswerable_cases": 5,
+      "verified_answer_rate": {
+        "mean": 0.9545454545454546,
+        "low_95": 0.8636363636363636,
+        "high_95": 1.0
+      },
+      "quote_alignment_rate": {
+        "mean": 0.9411764705882353,
+        "low_95": 0.8235294117647058,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 0.9411764705882353,
+      "keypoint_exact_rate": 1.0,
+      "retrieval_recall": 1.0,
+      "synth_given_ret": 0.9411764705882353,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.0,
+      "reliability": {
+        "cases": 8,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        },
+        "pass_pow_k": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        }
+      },
+      "total_cost_usd": 0.014638,
+      "cost_per_verified_answer_usd": 0.0006970476190476191,
+      "avg_cost_usd": 0.0006653636363636364,
+      "p50_cost_usd": 0.000655,
+      "p95_cost_usd": 0.000805,
+      "max_cost_usd": 0.000843,
+      "cost_cv": 0.1441824804158733,
+      "uncached_cost_per_verified_answer_usd": 0.001649,
+      "avg_reasoning_tokens": 0.0,
+      "p50_reasoning_tokens": 0,
+      "p95_reasoning_tokens": 0,
+      "total_reasoning_tokens": 0,
+      "p50_latency_ms": 1254,
+      "p95_latency_ms": 1951,
+      "incremental_update_ms": 0,
+      "persisted_server_bytes": 0,
+      "architecture_note": "Recency-capped 128K-safe window (15/15 newest files, 13 KiB, ~3609 est tokens, prefix-cached; 0 B persisted)",
+      "per_category_verified": {
+        "docx_section_crossdoc": 1.0,
+        "false_premise": 1.0,
+        "pdf_multipage_cite": 1.0,
+        "scanned_pdf_trap": 1.0,
+        "superseded_addendum": 1.0,
+        "table_calculation": 0.8
+      },
+      "failed_case_ids": [
+        "tbl-04"
+      ]
+    },
+    {
+      "system": "kb-rag",
+      "model": "deepseek-chat",
+      "total_cases": 22,
+      "answerable_cases": 17,
+      "unanswerable_cases": 5,
+      "verified_answer_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "quote_alignment_rate": {
+        "mean": 1.0,
+        "low_95": 1.0,
+        "high_95": 1.0
+      },
+      "window_alignment_rate": 1.0,
+      "keypoint_exact_rate": 1.0,
+      "retrieval_recall": 1.0,
+      "synth_given_ret": 1.0,
+      "false_answer_rate": 0.0,
+      "false_refusal_rate": 0.0,
+      "reliability": {
+        "cases": 8,
+        "trials": 3,
+        "pass_at_1": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        },
+        "pass_pow_k": {
+          "mean": 1.0,
+          "low_95": 1.0,
+          "high_95": 1.0
+        }
+      },
+      "total_cost_usd": 0.06862299999999999,
+      "cost_per_verified_answer_usd": 0.003119227272727272,
+      "avg_cost_usd": 0.003119227272727272,
+      "p50_cost_usd": 0.003075,
+      "p95_cost_usd": 0.004987,
+      "max_cost_usd": 0.005779,
+      "cost_cv": 0.3417824109153831,
+      "uncached_cost_per_verified_answer_usd": 0.007736590909090909,
+      "avg_reasoning_tokens": 0.0,
+      "p50_reasoning_tokens": 0,
+      "p95_reasoning_tokens": 0,
+      "total_reasoning_tokens": 0,
+      "p50_latency_ms": 3326,
+      "p95_latency_ms": 5065,
+      "incremental_update_ms": 150,
+      "persisted_server_bytes": 0,
+      "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent, Read-Ledger verified citations, 0 B customer notes persisted on server)",
+      "per_category_verified": {
+        "docx_section_crossdoc": 1.0,
+        "false_premise": 1.0,
+        "pdf_multipage_cite": 1.0,
+        "scanned_pdf_trap": 1.0,
+        "superseded_addendum": 1.0,
+        "table_calculation": 1.0
+      },
+      "failed_case_ids": []
+    }
+  ],
+  "paired_p_values": {
+    "kb-rag_vs_bm25-fixed": 1.0,
+    "kb-rag_vs_hybrid-open": 1.0,
+    "kb-rag_vs_long-context-128k": 0.63968015992004
+  },
+  "mutation": [],
+  "rubric3": []
+}

@@ -1,0 +1,15 @@
+{
+  "dataset": "pdf_docx_v1",
+  "version": "0.4.0",
+  "vault_file_count": 15,
+  "pdf_files": 9,
+  "digital_pdf_files": 8,
+  "scanned_pdf_files": 1,
+  "docx_files": 6,
+  "raw_vault_bytes": 25259,
+  "estimated_prompt_tokens": 3601,
+  "total_cases": 22,
+  "unanswerable_cases": 5,
+  "reliability_slice_cases": 8,
+  "vault_tree_blake3": "7f345e5ee718662d6002f1e08ef7c2be332aab61ecb62fe4f56eabdf8d678335"
+}

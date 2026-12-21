@@ -170,7 +170,7 @@ fn iso_date_to_system_time(y: i64, m: u32, d: u32) -> std::time::SystemTime {
     std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
 }
 
-fn write_vault_bytes_with_date(
+pub(crate) fn write_vault_bytes_with_date(
     vault_dir: &Path,
     rel: &str,
     bytes: &[u8],
@@ -211,7 +211,7 @@ fn write_vault_md(
     write_vault_bytes(vault_dir, rel, content.as_bytes(), hashes)
 }
 
-fn write_jsonl<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
+pub(crate) fn write_jsonl<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
     let mut buf = String::new();
     for r in rows {
         buf.push_str(&serde_json::to_string(r)?);
@@ -222,7 +222,7 @@ fn write_jsonl<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
 }
 
 /// Write a deterministic multi-page PDF 1.4 with exact xref offsets and WinAnsi Helvetica font.
-fn build_valid_pdf_bytes(pages: &[&[&str]]) -> Vec<u8> {
+pub(crate) fn build_valid_pdf_bytes(pages: &[&[&str]]) -> Vec<u8> {
     let mut objects: Vec<Vec<u8>> = vec![
         Vec::new(), // 1: Catalog
         Vec::new(), // 2: Pages
@@ -297,7 +297,7 @@ fn build_valid_pdf_bytes(pages: &[&[&str]]) -> Vec<u8> {
 }
 
 /// Write a valid PDF 1.4 containing only a 1x1 dummy image XObject and zero extractable text.
-fn build_scanned_empty_pdf_bytes() -> Vec<u8> {
+pub(crate) fn build_scanned_empty_pdf_bytes() -> Vec<u8> {
     let objects: Vec<&[u8]> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -328,7 +328,7 @@ fn build_scanned_empty_pdf_bytes() -> Vec<u8> {
     buf
 }
 
-enum DocxBlock<'a> {
+pub(crate) enum DocxBlock<'a> {
     Paragraph(&'a str),
     Table(&'a [&'a [&'a str]]),
 }
@@ -342,7 +342,7 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// Build a deterministic OOXML `.docx` ZIP archive (pinned modification time for byte-identical BLAKE3).
-fn build_valid_docx_bytes(blocks: &[DocxBlock<'_>]) -> Result<Vec<u8>> {
+pub(crate) fn build_valid_docx_bytes(blocks: &[DocxBlock<'_>]) -> Result<Vec<u8>> {
     let mut body = String::new();
     for b in blocks {
         match b {
