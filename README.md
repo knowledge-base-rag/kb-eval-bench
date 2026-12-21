@@ -26,10 +26,11 @@ cd kb-eval-bench
 cargo run -p kb-eval-bench -- --offline-demo
 ```
 
-Materialize the deterministic `1,240`-file synthetic vault (`< 250 ms`) or fetch the pinned `6,557`-file real-world `obsidianmd/obsidian-help` corpus (`commit 50c20c5bae84`):
+Materialize the deterministic `1,240`-file synthetic vault (`< 250 ms`), the `15`-file digital PDF/DOCX verification corpus (`< 15 ms`), or fetch the pinned `6,557`-file real-world `obsidianmd/obsidian-help` corpus (`commit 50c20c5bae84`):
 
 ```bash
 cargo run --release -p kb-eval-bench -- generate-scale-v2 --out-dir datasets/scale_kb_v2 --verify-manifest
+cargo run --release -p kb-eval-bench -- generate-pdf-docx-v1 --out-dir datasets/pdf_docx_v1 --verify-manifest
 cargo run --release -p kb-eval-bench -- fetch-obsidian-help --out-dir datasets/obsidian_help_v1 --verify-manifest
 ```
 
@@ -54,6 +55,8 @@ All tracks run on the exact same LLM (`deepseek-chat`, `temp = 0.0`) with `$0` l
   - Single-shot `bm25-fixed`/`hybrid-open` are `3–3.5×` faster and `5–8×` cheaper, but drop to `66.7%`/`72.2%` (`p <= 0.002`) on real-world `obsidian_help_v1` (`20.0%` on multi-doc cross-links).
 
 - **Reasoning-Token & Predictable-Cost Track (`scale_kb_v2`, `1,240` notes / `585K` tokens, `deepseek-reasoner`):** On the exact same `48` hard cases (see [**`RESULTS.md` Part III**](RESULTS.md#part-iii--reasoning-token--predictable-cost-track-datasetsscale_kb_v2-1240-notes--585k-tokens)), adding reasoning tokens does **not** rescue 128K truncation (`long-context-128k-reasoner`: `43.8%`, `p = 0.0005`, burning `56%` more reasoning tokens). Full-vault `long-context-1m-reasoner` scores `95.8%` (`p = 0.2694` vs. `kb-rag-reasoner`'s `100.0%`, `p = 0.7651` vs. non-thinking `kb-rag` `deepseek-chat`'s `97.9%` — both misses were comparison footnotes on `tmp-02`/`tmp-06` with exact historical keypoints) at lower latency (`2,492 / 4,201 ms` vs. `3,447 / 7,670 ms`) — while `kb-rag-reasoner` uses `15.0×` fewer prompt tokens (`1.87M` vs. `28.08M`), `-8.9%` mean / `-23.6%` median reasoning tokens (`182 / 126` vs. `200 / 165`), `9.5×` lower standardized cost (`$0.00965` vs. `$0.09176`; `2.7×` lower even under V4.1-Flash's `$0.006/M` cached rate, and `14.6×` lower uncached after edits), `9.7×` lower max single-query cost (`$0.03320` vs. `$0.32223`), and higher Rubric #3 entailment (`98.9%` vs. `94.4%`).
+
+- **Public Digital PDF & DOCX Verification Track (`datasets/pdf_docx_v1`, `15` binary files / `22` cases) & `$0` Local Ollama Open-Weight Support:** See [**`RESULTS.md` Part IV**](RESULTS.md#part-iv--public-digital-pdf--docx-verification-track--local-ollama-open-weight-track-datasetspdf_docx_v1-15-binary-files--22-cases). On `8` digital multi-page PDFs (10-K filings + errata, MSAs + addenda, specs, pen-test report, RFC), `6` OOXML `.docx` files with structured tables, and `1` scanned image-only PDF trap, `kb-rag` (`--ingest-mode auto-verified-only`, Postgres `0/0/0` verified before & after), `bm25-fixed`, and `hybrid-open` all achieve **`100.0%` (`22/22`, `100.0%` `pass^3`, `0.0%` FAR/FRR)** (`long-context-128k`: `95.5%`, `p = 0.6397` due to 1 paraphrased quote on `tbl-04`). **Scanned-PDF limitation:** digital text PDFs & OOXML `.docx` are verified end-to-end, while image-only/scanned PDFs fail closed/abstain (`trp-01`) pending OCR/VLM routing (`kb-rag-143`). Local Ollama loopback endpoints (`--base-url http://127.0.0.1:11434/v1`) run keyless at `$0.00` (verified by mock-HTTP tests; live Ollama traces were not captured on this host because Ollama is not installed).
 
 ---
 
@@ -160,6 +163,25 @@ KB_BENCH_LLM_MODEL="deepseek-reasoner" cargo run --release -p kb-eval-bench -- r
   --max-budget-usd 5.00
 ```
 
+### 4. Run Public Digital PDF/DOCX Track (`datasets/pdf_docx_v1`) or Zero-Cloud Local Ollama (`$0`)
+
+```bash
+# Regenerate & verify the deterministic 15-file PDF/DOCX corpus (8 digital PDF + 1 scanned PDF trap + 6 DOCX)
+cargo run --release -p kb-eval-bench -- generate-pdf-docx-v1 \
+  --out-dir datasets/pdf_docx_v1 --verify-manifest
+
+# Zero-cloud Local Ollama run (no API key required on 127.0.0.1/localhost, $0.00 recorded spend)
+cargo run --release -p kb-eval-bench -- run \
+  --dataset-dir datasets/pdf_docx_v1 \
+  --out-dir results/pdf_docx_v1 \
+  --systems bm25-fixed,hybrid-open,long-context-128k \
+  --system-suffix -ollama-qwen2.5-7b \
+  --base-url http://127.0.0.1:11434/v1 \
+  --llm-model qwen2.5:7b \
+  --pass-k 1 \
+  --concurrency 1
+```
+
 ---
 
 ## Workspace Layout
@@ -168,8 +190,9 @@ KB_BENCH_LLM_MODEL="deepseek-reasoner" cargo run --release -p kb-eval-bench -- r
 - [`crates/kb-eval-bench`](crates/kb-eval-bench/) — Pure-Rust CLI (`--offline-demo`, `generate-scale-v2`, `fetch-obsidian-help`, `run`, `mutate`, `judge`, `report`, `fetch-scale`), CJK-aware Okapi BM25, heading-aware chunker, E5-prefixed RRF hybrid baseline (with disk vector caching), equal-compute `agentic-open` multi-step tool loop, `long-context` / `long-context-1m` (warmup-verified sequential prefix caching) / `long-context-128k` (with binary `mtime` fallback), generic HTTP/MCP adapter, and Live Vault Mutation runner.
 - [`datasets/obsidian_help_v1`](datasets/obsidian_help_v1/) — `v0.3.0` external real-world `6,557`-note (`12.0M`-token) corpus (`manifest.json` pinning `obsidianmd/obsidian-help@50c20c5bae84`, 36 objective EN/ZH/multi-doc/false-premise cases).
 - [`datasets/scale_kb_v2`](datasets/scale_kb_v2/) — Synthetic `1,240`-file diagnostic corpus (`manifest.json` with verified BLAKE3 tree hashes, deterministic binary `mtime`s, 48 cases, 6 live mutation cases).
+- [`datasets/pdf_docx_v1`](datasets/pdf_docx_v1/) — Public digital PDF & DOCX verification corpus (`manifest.json` with deterministic BLAKE3 hash `7f345e5e...8335`, 15 binary files incl. 1 scanned-PDF abstention trap, 22 cases covering `p.N`/`§N` citations, table calculations, superseded addenda, and false-premise traps).
 - [`datasets/personal_kb_v1`](datasets/personal_kb_v1/) — Immutable `v0.1.0` 83-file synthetic vault + 70 cases + 8 live mutation cases.
-- [`results/`](results/) — Immutable `v0.1.0` results (`results/traces/`), `scale_kb_v2` results (`results/scale_v2/`), `v0.3.0` real-world `obsidian_help_v1` results (`results/obsidian_help_v1/`), and Reasoning-Token & Predictable-Cost Track results (`results/reasoning_track_v1/`).
+- [`results/`](results/) — Immutable `v0.1.0` results (`results/traces/`), `scale_kb_v2` results (`results/scale_v2/`), `v0.3.0` real-world `obsidian_help_v1` results (`results/obsidian_help_v1/`), Reasoning-Token & Predictable-Cost Track results (`results/reasoning_track_v1/`), and Public PDF/DOCX Track results (`results/pdf_docx_v1/`).
 
 ## Contributing & Security
 

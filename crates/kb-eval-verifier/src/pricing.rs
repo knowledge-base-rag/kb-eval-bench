@@ -27,13 +27,39 @@ fn normalized_host(base_url: &str) -> Option<String> {
         .or_else(|| lower.strip_prefix("http://"))
         .unwrap_or(&lower);
     let authority = without_scheme.split(['/', '?', '#']).next()?;
-    let host = authority.split('@').next_back()?;
-    let host_no_port = host.split(':').next()?;
-    if host_no_port.is_empty() {
+    let host_port = authority.split('@').next_back()?;
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next()?
+    } else {
+        host_port.split(':').next()?
+    };
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.is_empty() {
         None
     } else {
-        Some(host_no_port.to_owned())
+        Some(trimmed.to_owned())
     }
+}
+
+/// Returns `true` when `base_url` points strictly to a local loopback endpoint
+/// (`localhost`, `*.localhost`, `127.0.0.0/8`, or `::1`), such as local Ollama, LM Studio, or vLLM.
+#[must_use]
+pub fn is_loopback_base_url(base_url: &str) -> bool {
+    let Some(host) = normalized_host(base_url) else {
+        return false;
+    };
+    if host == "localhost" || host.ends_with(".localhost") || host == "::1" {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|mapped| mapped.is_loopback())
+            }
+        };
+    }
+    false
 }
 
 fn is_openai_reasoning_family(model_id: &str) -> bool {
@@ -202,6 +228,17 @@ pub fn estimate_cost_usd(model_id: &str, usage: TokenUsage) -> f64 {
     (total * 1_000_000.0).round() / 1_000_000.0
 }
 
+/// Endpoint-aware USD cost estimator: returns `$0.0` for local loopback endpoints
+/// (e.g., Ollama at `http://127.0.0.1:11434/v1` running `qwen2.5:7b` or `llama3.1:8b`),
+/// falling back to [`estimate_cost_usd`] for remote cloud APIs.
+#[must_use]
+pub fn estimate_cost_usd_for_endpoint(base_url: &str, model_id: &str, usage: TokenUsage) -> f64 {
+    if is_loopback_base_url(base_url) {
+        return 0.0;
+    }
+    estimate_cost_usd(model_id, usage)
+}
+
 /// Estimate worst-case uncached USD cost (assuming 0% prefix-cache hit, e.g. after any vault edit).
 #[must_use]
 pub fn estimate_uncached_cost_usd(model_id: &str, usage: TokenUsage) -> f64 {
@@ -248,6 +285,21 @@ mod tests {
         // Zero-cost local / agy-run
         assert_eq!(estimate_cost_usd("agy-run:gemini-4-neon", usage), 0.0);
         assert_eq!(estimate_cost_usd("ollama/qwen2.5:14b", usage), 0.0);
+
+        // Endpoint-aware loopback pricing ($0 for local Ollama even with bare open-weight model IDs)
+        assert!(is_loopback_base_url("http://127.0.0.1:11434/v1"));
+        assert!(is_loopback_base_url("http://localhost:11434/v1"));
+        assert!(is_loopback_base_url("http://[::1]:11434/v1"));
+        assert!(!is_loopback_base_url("https://api.deepseek.com/v1"));
+        assert_eq!(
+            estimate_cost_usd_for_endpoint("http://127.0.0.1:11434/v1", "qwen2.5:7b", usage),
+            0.0
+        );
+        assert_eq!(
+            estimate_cost_usd_for_endpoint("http://localhost:11434/v1", "llama3.1:8b", usage),
+            0.0
+        );
+        assert!(estimate_cost_usd_for_endpoint("https://api.deepseek.com/v1", "deepseek-chat", usage) > 0.0);
     }
 
     #[test]

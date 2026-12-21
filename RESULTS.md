@@ -1,6 +1,6 @@
-# `kb-eval-bench` Published Benchmark Results (`v0.3.0` + Reasoning-Token Track `v1`; Immutable `v0.1.0` & Open Baseline Traces)
+# `kb-eval-bench` Published Benchmark Results (`v0.3.0` + Reasoning-Token Track `v1` + Public PDF/DOCX Track `v1`; Immutable `v0.1.0` & Open Baseline Traces)
 
-> **Radical Transparency & Fairness Principle:** Every number below comes directly from raw, unedited JSONL traces checked into [`results/obsidian_help_v1/traces/`](results/obsidian_help_v1/traces/) (`v0.3.0`, external real-world `6,557`-note corpus), [`results/scale_v2/traces/`](results/scale_v2/traces/) (`1,240`-note synthetic diagnostic track), [`results/reasoning_track_v1/traces/`](results/reasoning_track_v1/traces/) (`scale_kb_v2` Reasoning-Token & Predictable-Cost Track on `deepseek-reasoner`), and [`results/traces/`](results/traces/) (`v0.1.0`, `83`-note synthetic diagnostic track — preserved 100% immutable), machine-aggregated into their respective `summary.json` files. We benchmark against single-shot RAG (`bm25-fixed`, `hybrid-open`), **equal-compute open agentic RAG** (`agentic-open`), **honest 1M-window & 128K-capped long-context** (`long-context-1m`, `long-context-128k`), and **reasoning-model tracks** (`long-context-1m-reasoner`, `long-context-128k-reasoner`, `kb-rag-reasoner`), never overclaim `p > 0.05` differences, and explicitly highlight every axis where baselines tie or beat `kb-rag`.
+> **Radical Transparency & Fairness Principle:** Every number below comes directly from raw, unedited JSONL traces checked into [`results/obsidian_help_v1/traces/`](results/obsidian_help_v1/traces/) (`v0.3.0`, external real-world `6,557`-note corpus), [`results/scale_v2/traces/`](results/scale_v2/traces/) (`1,240`-note synthetic diagnostic track), [`results/reasoning_track_v1/traces/`](results/reasoning_track_v1/traces/) (`scale_kb_v2` Reasoning-Token & Predictable-Cost Track on `deepseek-reasoner`), [`results/pdf_docx_v1/traces/`](results/pdf_docx_v1/traces/) (Public Digital PDF & DOCX Verification Track, `15` binary files / `22` cases), and [`results/traces/`](results/traces/) (`v0.1.0`, `83`-note synthetic diagnostic track — preserved 100% immutable), machine-aggregated into their respective `summary.json` files. We benchmark against single-shot RAG (`bm25-fixed`, `hybrid-open`), **equal-compute open agentic RAG** (`agentic-open`), **honest 1M-window & 128K-capped long-context** (`long-context-1m`, `long-context-128k`), and **reasoning-model tracks** (`long-context-1m-reasoner`, `long-context-128k-reasoner`, `kb-rag-reasoner`), never overclaim `p > 0.05` differences, and explicitly highlight every axis where baselines tie or beat `kb-rag`.
 
 ---
 
@@ -253,7 +253,62 @@ Files are mutated on disk mid-benchmark and re-queried after `250–400 ms`. Sta
 
 ---
 
-# Part IV — Immutable Small Synthetic Track (`datasets/personal_kb_v1`, `v0.1.0`, `83` Notes)
+# Part IV — Public Digital PDF & DOCX Verification Track & Local Ollama Open-Weight Track (`datasets/pdf_docx_v1`, `15` Binary Files / `22` Cases)
+
+*Published `2026-12-22`. Dedicated cross-OS reproducible binary-document verification track covering realistic synthetic financial 10-K filings + Q1 errata, treasury reserve tables, legal MSAs + superseded addenda, DPAs, bilingual EN/ZH joint venture charter tables, technical storage specs, hardware BOMs + ECN rev4 addenda, KMS quorum tables, tunnel framing RFCs, and an image-only scanned PDF abstention trap (`15` binary files: `8` digital `.pdf`, `1` scanned image-only `.pdf` trap, `6` `.docx` with OOXML tables; `24.7 KiB` raw; `~3,601` est. prompt tokens; `22` cases incl. `5` traps [`22.7%`]; `8`-case `pass^3` slice). All prior tracks (`results/traces/`, `results/scale_v2/`, `results/obsidian_help_v1/`, `results/reasoning_track_v1/`) remain 100% byte-immutable.*
+
+> **Explicit Scanned-PDF Limitation Disclosure:** This track verifies **digital text PDFs** and **OOXML `.docx`** documents end-to-end (`p.N` multi-page citations, structured tables, superseded addenda, and cross-document synthesis). **Image-only / scanned PDFs** (explicitly tested via `finance/meridian_scanned_tax_schedule_2025.pdf` in `trp-01`) contain zero extractable text and **fail closed / abstain** under pure-Rust deterministic extraction rather than guessing values. OCR / VLM vision-model routing for scanned pages is tracked separately in `kb-rag-143`.
+
+## Provenance & Reproduction Metadata (`pdf_docx_v1`)
+
+| Field | Value |
+|---|---|
+| **Date** | `2026-12-22` |
+| **Deterministic Manifest** | [`datasets/pdf_docx_v1/manifest.json`](datasets/pdf_docx_v1/manifest.json) (`vault_tree_blake3: 7f345e5e...8335`; regenerate & verify in `<15 ms` via `cargo run --release -p kb-eval-bench -- generate-pdf-docx-v1 --out-dir datasets/pdf_docx_v1 --verify-manifest`) |
+| **Generator LLM (all 4 live tracks)** | `deepseek-chat` via `https://api.deepseek.com/v1` (`temperature = 0.0`) |
+| **Local Embeddings (`hybrid-open`)** | `intfloat/multilingual-e5-small` (384 dims, E5 prefixes, `$0` local `scripts/local_embed_server.py`) |
+| **Black-Box Target & Zero-Retention Check** | Isolated local `kb-rag` + `kb-rag-agent` (`--ingest-mode auto-verified-only`, `file_count: 14` digital docs + `1` scanned PDF quarantined) via REST `POST /api/v1/vaults/{id}/ask`. Postgres 17 verified BEFORE and AFTER all `38` queries: **`vault_files = 0`, `vault_links = 0`, `vault_sync_staged_files = 0`**. |
+| **Measured DeepSeek API Spend** | **`$0.1807`** for the archived `152`-query report (`bm25-fixed` `$0.0179`, `hybrid-open` `$0.0192`, `long-context-128k` `$0.0252`, `kb-rag` `$0.1184`; `$0.2595` cumulative incl. initial pre-hyphenation baseline run — strictly under `$1.00`). |
+| **Raw Traces & Summary** | [`results/pdf_docx_v1/traces/`](results/pdf_docx_v1/traces/) · [`results/pdf_docx_v1/summary.json`](results/pdf_docx_v1/summary.json) |
+
+## 1. Headline Results & Pareto Frontier (`pdf_docx_v1`, `22` Cases + `8`-Case `pass^3` Slice)
+
+| System | Verified Answer Rate (95% CI) | On-Disk Quote Align | Keypoint Exact | `pass^3` (8 cases) | FAR ↓ | FRR ↓ | Cost / Verified | Suite Cost (22 cases) | p50 / p95 Latency | Persisted Server Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `bm25-fixed` | **100.0%** [100.0, 100.0] | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **0.0%** | **`$0.00046`** | **`$0.0102`** | **`948 / 1,398 ms`** | `43.9 KiB` |
+| `hybrid-open` | **100.0%** [100.0, 100.0] | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **0.0%** | `$0.00049` | `$0.0109` | `1,035 / 1,633 ms` | `76.9 KiB` |
+| `long-context-128k` | **95.5%** [86.4, 100.0] | 94.1% | **100.0%** | **100.0%** | **0.0%** | **0.0%** | `$0.00070` | `$0.0146` | `1,254 / 1,951 ms` | **0 B** *(ships all 15 files/call)* |
+| **`kb-rag`** *(black-box REST)* | **100.0%** [100.0, 100.0] | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **0.0%** | `$0.00312` | `$0.0686` | `3,326 / 5,065 ms` | **0 B** *(verified `0/0/0`)* |
+
+- **Paired Bootstrap Significance (`B = 2,000`, `22` paired cases):** `kb-rag` vs. `bm25-fixed`: `p = 1.0000` (exact tie) · vs. `hybrid-open`: `p = 1.0000` (exact tie) · vs. `long-context-128k`: `+4.5 pp` (`p = 0.6397`, *not* statistically significant).
+- **Per-Axis Breakdown:** All 4 systems scored **100.0%** on `pdf_multipage_cite` (4/4), `superseded_addendum` (4/4), `docx_section_crossdoc` (4/4), `scanned_pdf_trap` (1/1 — honest fail-closed abstention on `meridian_scanned_tax_schedule_2025.pdf`), and `false_premise` (4/4 incl. zero-count pen-test CVE presupposition). On `table_calculation` (5 cases), `bm25-fixed`, `hybrid-open`, and `kb-rag` scored **100.0%** (5/5), while `long-context-128k` scored **80.0%** (4/5 — answered `tbl-04` with `3/3` exact keypoints but paraphrased its PDF table citation instead of quoting verbatim).
+- **Honest Trade-Off Note:** On this compact `15`-file (`~3.6K`-token) binary folder, single-shot `bm25-fixed` (`$0.00046`, `948 ms`) and `hybrid-open` (`$0.00049`, `1,035 ms`) **tie `kb-rag` on accuracy (`100.0%`) at `6.4–6.8×` lower cost and `3.2–3.5×` lower latency**, while `kb-rag` uniquely combines verified `0 B` server persistence (`0/0/0` Postgres counts) with the multi-step architecture that holds `97.9%–100.0%` at `1,240`–`6,557` notes where single-shot RAG drops to `66.7%–72.2%` and full-vault long-context overflows.
+
+## 2. Local Ollama Open-Weight Track (`$0` Zero-Cloud Compatibility & Reproducibility)
+
+- **Live Trace Status (Honest Disclosure):** **No live Ollama traces were captured on this host** because `ollama` is not installed and no cached `~/.ollama/models` weights were present locally (respecting zero unprompted multi-GB model downloads).
+- **Verified Zero-Cloud Compatibility:** `kb-eval-bench` natively supports local OpenAI-compatible Ollama / LM Studio / vLLM endpoints with **no API key required** and **`$0.00` endpoint-aware cost accounting** (`is_loopback_base_url` + `estimate_cost_usd_for_endpoint`), verified by automated loopback mock-HTTP tests (`ollama_loopback_endpoint_runs_zero_cloud_without_api_key_and_records_zero_cost` covering both single-shot JSON completions and multi-step tool calling with zero `Authorization` header and `$0.00` recorded spend).
+- **Reproduce Locally for `$0` (Any Cached Open-Weight Model):**
+  ```bash
+  # 1. Regenerate & verify the deterministic 15-file PDF/DOCX corpus (<15 ms)
+  cargo run --release -p kb-eval-bench -- generate-pdf-docx-v1 \
+    --out-dir datasets/pdf_docx_v1 --verify-manifest
+
+  # 2. Run zero-cloud open-weight baselines against local Ollama (no API key, $0.00 spend)
+  cargo run --release -p kb-eval-bench -- run \
+    --dataset-dir datasets/pdf_docx_v1 \
+    --out-dir results/pdf_docx_v1 \
+    --systems bm25-fixed,hybrid-open,long-context-128k \
+    --system-suffix -ollama-qwen2.5-7b \
+    --base-url http://127.0.0.1:11434/v1 \
+    --llm-model qwen2.5:7b \
+    --pass-k 1 \
+    --concurrency 1
+  ```
+
+---
+
+# Part V — Immutable Small Synthetic Track (`datasets/personal_kb_v1`, `v0.1.0`, `83` Notes)
 
 *Preserved 100% immutable from `v0.1.0` ([`results/traces/`](results/traces/), [`results/summary.json`](results/summary.json), `$0.8297` measured DeepSeek spend across `536` live queries; `kb-rag` `9b2c561` + `kb-rag-agent v0.11.0` `e65c7bf`; Postgres `0/0/0` zero-retention verified).*
 
