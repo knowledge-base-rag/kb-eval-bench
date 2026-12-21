@@ -177,7 +177,7 @@ impl LlmClient {
     pub fn new(cfg: LlmConfig, budget: BudgetGuard) -> Result<Self> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(300))
+            .timeout(Duration::from_secs(180))
             .build()
             .context("failed to build LLM HTTP client")?;
         Ok(Self { http, cfg, budget })

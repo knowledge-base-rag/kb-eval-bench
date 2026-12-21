@@ -526,7 +526,7 @@ pub fn render_results_markdown(summary: &BenchmarkSummary) -> String {
     }
 
     if !summary.paired_p_values.is_empty() {
-        md.push_str("\n**Paired Bootstrap Significance (`kb-rag` vs. baselines, Verified Answer Rate):** ");
+        md.push_str("\n**Paired Bootstrap Significance (Verified Answer Rate):** ");
         let items: Vec<String> = summary
             .paired_p_values
             .iter()
@@ -564,8 +564,8 @@ pub fn render_results_markdown(summary: &BenchmarkSummary) -> String {
 
     // Pareto table
     md.push_str("## 3. Cost-per-Verified-Answer, Cost Predictability, Latency & Privacy Pareto Frontier\n\n");
-    md.push_str("| System | Model | Cost / Verified Ans | Uncached / Verified | Avg / p50 / p95 / Max Cost | Cost CV | p50 / p95 Latency | Persisted Server Bytes |\n");
-    md.push_str("|---|---|---:|---:|---:|---:|---:|---:|\n");
+    md.push_str("| System | Model | Cost / Verified Ans | Total Suite Cost | Uncached / Verified | Avg / p50 / p95 / Max Cost | Cost CV | p50 / p95 Latency | Incr. Update | Persisted Server Bytes |\n");
+    md.push_str("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     for s in &summary.systems {
         let bytes_str = if s.persisted_server_bytes == 0 {
             "**0 B**".to_owned()
@@ -575,10 +575,11 @@ pub fn render_results_markdown(summary: &BenchmarkSummary) -> String {
             format!("{:.2} MiB", s.persisted_server_bytes as f64 / (1024.0 * 1024.0))
         };
         md.push_str(&format!(
-            "| `{}` | `{}` | `${:.5}` | `${:.5}` | `${:.5}` / `${:.5}` / `${:.5}` / `${:.5}` | `{:.2}` | {} / {} ms | {} |\n",
+            "| `{}` | `{}` | `${:.5}` | `${:.4}` | `${:.5}` | `${:.5}` / `${:.5}` / `${:.5}` / `${:.5}` | `{:.2}` | {} / {} ms | {} ms | {} |\n",
             s.system,
             s.model,
             s.cost_per_verified_answer_usd,
+            s.total_cost_usd,
             s.uncached_cost_per_verified_answer_usd,
             s.avg_cost_usd,
             s.p50_cost_usd,
@@ -587,6 +588,7 @@ pub fn render_results_markdown(summary: &BenchmarkSummary) -> String {
             s.cost_cv,
             s.p50_latency_ms,
             s.p95_latency_ms,
+            s.incremental_update_ms,
             bytes_str,
         ));
     }

@@ -234,6 +234,42 @@ fn execute_list_files(docs: &[LoadedDocument], prefix: Option<&str>, limit: Opti
     out
 }
 
+fn build_assistant_tool_call_message(
+    base_url: &str,
+    model: &str,
+    content: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: &[crate::llm::ToolCall],
+) -> Value {
+    let tool_call_values: Vec<Value> = tool_calls
+        .iter()
+        .map(|tc| {
+            json!({
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.name,
+                    "arguments": tc.arguments,
+                }
+            })
+        })
+        .collect();
+    let mut assistant_msg = json!({
+        "role": "assistant",
+        "content": content.unwrap_or_default(),
+        "tool_calls": tool_call_values,
+    });
+    let emit_rc = match reasoning_content.as_deref() {
+        Some(rc) if !rc.is_empty() => true,
+        Some(_) => is_deepseek_thinking_model(base_url, model),
+        None => false,
+    };
+    if emit_rc && let Some(rc) = reasoning_content {
+        assistant_msg["reasoning_content"] = Value::String(rc);
+    }
+    assistant_msg
+}
+
 /// Run the equal-compute open multi-step tool-calling RAG baseline (`agentic-open`) on one query.
 pub async fn run_agentic_open(
     vault_dir: &Path,
@@ -291,34 +327,13 @@ pub async fn run_agentic_open(
 
         // Record assistant tool_calls turn in OpenAI chat message format, preserving
         // `reasoning_content` for DeepSeek thinking models so multi-turn tool calls never HTTP 400.
-        let tool_call_values: Vec<Value> = comp
-            .tool_calls
-            .iter()
-            .map(|tc| {
-                json!({
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.name,
-                        "arguments": tc.arguments,
-                    }
-                })
-            })
-            .collect();
-        let mut assistant_msg = json!({
-            "role": "assistant",
-            "content": comp.content.unwrap_or_default(),
-            "tool_calls": tool_call_values,
-        });
-        let emit_rc = match comp.reasoning_content.as_deref() {
-            Some(rc) if !rc.is_empty() => true,
-            Some(_) => is_deepseek_thinking_model(llm.base_url(), llm.model()),
-            None => false,
-        };
-        if emit_rc && let Some(rc) = comp.reasoning_content {
-            assistant_msg["reasoning_content"] = Value::String(rc);
-        }
-        messages.push(assistant_msg);
+        messages.push(build_assistant_tool_call_message(
+            llm.base_url(),
+            llm.model(),
+            comp.content,
+            comp.reasoning_content,
+            &comp.tool_calls,
+        ));
 
         // Execute each requested tool call deterministically against the local hybrid index / vault.
         for tc in &comp.tool_calls {
@@ -510,5 +525,45 @@ mod tests {
         let out = execute_list_files(&docs, Some("POLICIES"), Some(10));
         assert!(out.contains("policies/enterprise_sla_v4_2026.md"));
         assert!(!out.contains("zh_notes/预算.md"));
+    }
+
+    #[test]
+    fn assistant_tool_call_message_echoes_reasoning_content_safely() {
+        let calls = vec![crate::llm::ToolCall {
+            id: "call_1".to_owned(),
+            name: "search_chunks".to_owned(),
+            arguments: r#"{"query":"sla"}"#.to_owned(),
+        }];
+
+        let with_rc = build_assistant_tool_call_message(
+            "https://api.deepseek.com/v1",
+            "deepseek-reasoner",
+            None,
+            Some("Check SLA note.".to_owned()),
+            &calls,
+        );
+        assert_eq!(with_rc["reasoning_content"].as_str(), Some("Check SLA note."));
+
+        let empty_rc_ds = build_assistant_tool_call_message(
+            "https://api.deepseek.com/v1",
+            "deepseek-reasoner",
+            None,
+            Some(String::new()),
+            &calls,
+        );
+        assert_eq!(empty_rc_ds["reasoning_content"].as_str(), Some(""));
+
+        let empty_rc_non_thinking = build_assistant_tool_call_message(
+            "https://api.openai.com/v1",
+            "gpt-4o-mini",
+            None,
+            Some(String::new()),
+            &calls,
+        );
+        assert!(empty_rc_non_thinking.get("reasoning_content").is_none());
+
+        let none_rc =
+            build_assistant_tool_call_message("https://api.deepseek.com/v1", "deepseek-reasoner", None, None, &calls);
+        assert!(none_rc.get("reasoning_content").is_none());
     }
 }

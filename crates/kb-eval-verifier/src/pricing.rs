@@ -21,18 +21,18 @@ fn has_model_token(model_name: &str, target: &str) -> bool {
 }
 
 fn normalized_host(base_url: &str) -> Option<String> {
-    let trimmed = base_url.trim();
-    let without_scheme = trimmed
+    let lower = base_url.trim().to_ascii_lowercase();
+    let without_scheme = lower
         .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed);
-    let authority = without_scheme.split('/').next()?;
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    let authority = without_scheme.split(['/', '?', '#']).next()?;
     let host = authority.split('@').next_back()?;
     let host_no_port = host.split(':').next()?;
     if host_no_port.is_empty() {
         None
     } else {
-        Some(host_no_port.to_ascii_lowercase())
+        Some(host_no_port.to_owned())
     }
 }
 
@@ -262,6 +262,10 @@ mod tests {
         }
         assert!(is_openai_fixed_temperature_model(
             "https://api.openai.com/v1",
+            "o4-mini"
+        ));
+        assert!(is_openai_fixed_temperature_model(
+            "HTTPS://API.OPENAI.COM?foo=1",
             "o4-mini"
         ));
         assert!(!is_openai_fixed_temperature_model(
