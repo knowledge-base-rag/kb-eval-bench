@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use kb_eval_verifier::{
     BootstrapCi, MutationTraceRecord, ReliabilitySummary, Rubric3Record, TraceRecord, bootstrap_mean_ci,
-    compute_reliability, paired_bootstrap_pvalue, percentile_u64,
+    compute_cost_predictability, compute_reliability, estimate_uncached_cost_usd, paired_bootstrap_pvalue,
+    percentile_u64,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -37,6 +38,26 @@ pub struct SystemSummary {
     pub reliability: Option<ReliabilitySummary>,
     pub total_cost_usd: f64,
     pub cost_per_verified_answer_usd: f64,
+    #[serde(default)]
+    pub avg_cost_usd: f64,
+    #[serde(default)]
+    pub p50_cost_usd: f64,
+    #[serde(default)]
+    pub p95_cost_usd: f64,
+    #[serde(default)]
+    pub max_cost_usd: f64,
+    #[serde(default)]
+    pub cost_cv: f64,
+    #[serde(default)]
+    pub uncached_cost_per_verified_answer_usd: f64,
+    #[serde(default)]
+    pub avg_reasoning_tokens: f64,
+    #[serde(default)]
+    pub p50_reasoning_tokens: u64,
+    #[serde(default)]
+    pub p95_reasoning_tokens: u64,
+    #[serde(default)]
+    pub total_reasoning_tokens: u64,
     pub p50_latency_ms: u64,
     pub p95_latency_ms: u64,
     pub incremental_update_ms: u64,
@@ -125,6 +146,11 @@ pub fn compute_benchmark_summary(
         "long-context-1m",
         "long-context-128k",
         "kb-rag",
+        "long-context-128k-reasoner",
+        "long-context-1m-reasoner",
+        "agentic-open-reasoner",
+        "kb-rag-reasoner",
+        "long-context-1m-v4pro",
     ];
     let mut system_traces: BTreeMap<String, Vec<TraceRecord>> = BTreeMap::new();
 
@@ -264,13 +290,34 @@ pub fn compute_benchmark_summary(
             ))
         };
 
-        let trial1_cost: f64 = trial1.iter().map(|r| r.estimated_cost_usd).sum();
+        let trial1_costs: Vec<f64> = trial1.iter().map(|r| r.estimated_cost_usd).collect();
+        let trial1_cost: f64 = trial1_costs.iter().sum();
         let verified_count = trial1.iter().filter(|r| r.verification.verified_pass).count();
         let cost_per_verified_answer_usd = if verified_count == 0 {
             0.0
         } else {
             trial1_cost / verified_count as f64
         };
+        let cost_stats = compute_cost_predictability(&trial1_costs);
+        let uncached_trial1_cost: f64 = trial1
+            .iter()
+            .map(|r| estimate_uncached_cost_usd(&r.model, r.answer.usage))
+            .sum();
+        let uncached_cost_per_verified_answer_usd = if verified_count == 0 {
+            0.0
+        } else {
+            uncached_trial1_cost / verified_count as f64
+        };
+
+        let reasoning_tokens_vec: Vec<u64> = trial1.iter().map(|r| r.answer.usage.reasoning_tokens).collect();
+        let total_reasoning_tokens: u64 = reasoning_tokens_vec.iter().copied().sum();
+        let avg_reasoning_tokens = if reasoning_tokens_vec.is_empty() {
+            0.0
+        } else {
+            total_reasoning_tokens as f64 / reasoning_tokens_vec.len() as f64
+        };
+        let p50_reasoning_tokens = percentile_u64(&reasoning_tokens_vec, 50.0);
+        let p95_reasoning_tokens = percentile_u64(&reasoning_tokens_vec, 95.0);
 
         let latencies: Vec<u64> = trial1.iter().map(|r| r.answer.latency_ms).collect();
         let p50_latency_ms = percentile_u64(&latencies, 50.0);
@@ -317,6 +364,16 @@ pub fn compute_benchmark_summary(
             reliability,
             total_cost_usd: trial1_cost,
             cost_per_verified_answer_usd,
+            avg_cost_usd: cost_stats.avg_cost_usd,
+            p50_cost_usd: cost_stats.p50_cost_usd,
+            p95_cost_usd: cost_stats.p95_cost_usd,
+            max_cost_usd: cost_stats.max_cost_usd,
+            cost_cv: cost_stats.cost_cv,
+            uncached_cost_per_verified_answer_usd,
+            avg_reasoning_tokens,
+            p50_reasoning_tokens,
+            p95_reasoning_tokens,
+            total_reasoning_tokens,
             p50_latency_ms,
             p95_latency_ms,
             incremental_update_ms: meta.map_or(0, |m| m.incremental_update_ms),
@@ -327,29 +384,30 @@ pub fn compute_benchmark_summary(
         });
     }
 
-    // Paired bootstrap p-values comparing kb-rag against each baseline on common cases
+    // Paired bootstrap p-values comparing kb-rag (and kb-rag-reasoner when present) against peers on common cases.
     let mut paired_p_values = BTreeMap::new();
-    if let Some(kbrag_vec) = trial1_vectors.get("kb-rag") {
-        for other in [
-            "bm25-fixed",
-            "hybrid-open",
-            "agentic-open",
-            "long-context",
-            "long-context-1m",
-            "long-context-128k",
-        ] {
-            if let Some(other_vec) = trial1_vectors.get(other) {
-                let mut a = Vec::new();
-                let mut b = Vec::new();
-                for (cid, &va) in kbrag_vec {
-                    if let Some(&vb) = other_vec.get(cid) {
-                        a.push(va);
-                        b.push(vb);
-                    }
+    for anchor in ["kb-rag", "kb-rag-reasoner"] {
+        if let Some(anchor_vec) = trial1_vectors.get(anchor) {
+            for other in &ordered_names {
+                if other == anchor {
+                    continue;
                 }
-                if !a.is_empty() {
-                    let p = paired_bootstrap_pvalue(&a, &b, bootstrap_resamples, bootstrap_seed + 99);
-                    paired_p_values.insert(format!("kb-rag_vs_{other}"), p);
+                if anchor == "kb-rag-reasoner" && other == "kb-rag" {
+                    continue;
+                }
+                if let Some(other_vec) = trial1_vectors.get(other) {
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    for (cid, &va) in anchor_vec {
+                        if let Some(&vb) = other_vec.get(cid) {
+                            a.push(va);
+                            b.push(vb);
+                        }
+                    }
+                    if !a.is_empty() {
+                        let p = paired_bootstrap_pvalue(&a, &b, bootstrap_resamples, bootstrap_seed + 99);
+                        paired_p_values.insert(format!("{anchor}_vs_{other}"), p);
+                    }
                 }
             }
         }
@@ -505,8 +563,8 @@ pub fn render_results_markdown(summary: &BenchmarkSummary) -> String {
     }
 
     // Pareto table
-    md.push_str("## 3. Cost-per-Verified-Answer, Latency & Privacy Pareto Frontier\n\n");
-    md.push_str("| System | Model | Cost / Verified Ans | Total Suite Cost | p50 Latency | p95 Latency | Incr. Update | Persisted Server Customer Bytes |\n");
+    md.push_str("## 3. Cost-per-Verified-Answer, Cost Predictability, Latency & Privacy Pareto Frontier\n\n");
+    md.push_str("| System | Model | Cost / Verified Ans | Uncached / Verified | Avg / p50 / p95 / Max Cost | Cost CV | p50 / p95 Latency | Persisted Server Bytes |\n");
     md.push_str("|---|---|---:|---:|---:|---:|---:|---:|\n");
     for s in &summary.systems {
         let bytes_str = if s.persisted_server_bytes == 0 {
@@ -517,18 +575,42 @@ pub fn render_results_markdown(summary: &BenchmarkSummary) -> String {
             format!("{:.2} MiB", s.persisted_server_bytes as f64 / (1024.0 * 1024.0))
         };
         md.push_str(&format!(
-            "| `{}` | `{}` | `${:.5}` | `${:.4}` | {} ms | {} ms | {} ms | {} |\n",
+            "| `{}` | `{}` | `${:.5}` | `${:.5}` | `${:.5}` / `${:.5}` / `${:.5}` / `${:.5}` | `{:.2}` | {} / {} ms | {} |\n",
             s.system,
             s.model,
             s.cost_per_verified_answer_usd,
-            s.total_cost_usd,
+            s.uncached_cost_per_verified_answer_usd,
+            s.avg_cost_usd,
+            s.p50_cost_usd,
+            s.p95_cost_usd,
+            s.max_cost_usd,
+            s.cost_cv,
             s.p50_latency_ms,
             s.p95_latency_ms,
-            s.incremental_update_ms,
             bytes_str,
         ));
     }
     md.push('\n');
+
+    if summary.systems.iter().any(|s| s.total_reasoning_tokens > 0) {
+        md.push_str("### Reasoning Token Budget & Tail Predictability\n\n");
+        md.push_str("| System | Model | Avg Reasoning Tok | p50 Reasoning Tok | p95 Reasoning Tok | Total Reasoning Tok | Cost CV | Max Query Cost |\n");
+        md.push_str("|---|---|---:|---:|---:|---:|---:|---:|\n");
+        for s in &summary.systems {
+            md.push_str(&format!(
+                "| `{}` | `{}` | {:.0} | {} | {} | {} | `{:.2}` | `${:.5}` |\n",
+                s.system,
+                s.model,
+                s.avg_reasoning_tokens,
+                s.p50_reasoning_tokens,
+                s.p95_reasoning_tokens,
+                s.total_reasoning_tokens,
+                s.cost_cv,
+                s.max_cost_usd,
+            ));
+        }
+        md.push('\n');
+    }
 
     // Mutation track table
     if !summary.mutation.is_empty() {
@@ -609,4 +691,129 @@ pub fn render_results_markdown(summary: &BenchmarkSummary) -> String {
     }
 
     md
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kb_eval_verifier::{AnswerStatus, CaseVerification, SystemAnswer, TokenUsage};
+    use tempfile::tempdir;
+
+    fn sample_trace(system: &str, model: &str, case_id: &str, pass: bool, reasoning: u64, cost: f64) -> TraceRecord {
+        TraceRecord {
+            system: system.to_owned(),
+            model: model.to_owned(),
+            trial: 1,
+            case_id: case_id.to_owned(),
+            category: "needle".to_owned(),
+            language: "en".to_owned(),
+            answerable: true,
+            reliability_slice: false,
+            query: "q".to_owned(),
+            answer: SystemAnswer {
+                status: AnswerStatus::Grounded,
+                answer_markdown: "a".to_owned(),
+                citations: Vec::new(),
+                retrieved_paths: Vec::new(),
+                latency_ms: 1000,
+                usage: TokenUsage {
+                    prompt_tokens: 100_000,
+                    cached_prompt_tokens: 90_000,
+                    completion_tokens: reasoning + 100,
+                    reasoning_tokens: reasoning,
+                },
+                raw_error: None,
+                trace_id: None,
+            },
+            verification: CaseVerification {
+                case_id: case_id.to_owned(),
+                category: "needle".to_owned(),
+                answerable: true,
+                detected_abstained: false,
+                file_retrieval_hit: true,
+                keypoints_matched: usize::from(pass),
+                keypoints_total: 1,
+                keypoints_passed: pass,
+                forbidden_hits: Vec::new(),
+                citation_checks: Vec::new(),
+                quote_alignment_rate: if pass { 1.0 } else { 0.0 },
+                window_alignment_rate: if pass { 1.0 } else { 0.0 },
+                blake3_all_valid: true,
+                verified_pass: pass,
+                false_answer: false,
+                false_refusal: false,
+                answer_correct_ignoring_citations: pass,
+            },
+            estimated_cost_usd: cost,
+        }
+    }
+
+    #[test]
+    fn summarizes_reasoning_tokens_cost_predictability_and_legacy_traces() {
+        let dir = tempdir().unwrap();
+        let traces_dir = dir.path().join("traces");
+        fs::create_dir_all(&traces_dir).unwrap();
+
+        // Legacy trace with no `reasoning_tokens` key in JSON
+        let legacy_rec = sample_trace("kb-rag", "deepseek-chat", "c1", true, 0, 0.005);
+        let mut legacy_val = serde_json::to_value(&legacy_rec).unwrap();
+        legacy_val["answer"]["usage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("reasoning_tokens");
+        let legacy_rec2 = sample_trace("kb-rag", "deepseek-chat", "c2", true, 0, 0.005);
+        let mut legacy_val2 = serde_json::to_value(&legacy_rec2).unwrap();
+        legacy_val2["answer"]["usage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("reasoning_tokens");
+        fs::write(
+            traces_dir.join("kb-rag.jsonl"),
+            format!("{}\n{}\n", legacy_val, legacy_val2),
+        )
+        .unwrap();
+
+        // Modern reasoning trace
+        let r1 = sample_trace("long-context-1m-reasoner", "deepseek-reasoner", "c1", true, 600, 0.04);
+        let r2 = sample_trace("long-context-1m-reasoner", "deepseek-reasoner", "c2", true, 1400, 0.08);
+        fs::write(
+            traces_dir.join("long-context-1m-reasoner.jsonl"),
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&r1).unwrap(),
+                serde_json::to_string(&r2).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let summary = compute_benchmark_summary(dir.path(), "scale_kb_v2", "2026-12-22").unwrap();
+        assert_eq!(summary.systems.len(), 2);
+
+        let kbrag = summary.systems.iter().find(|s| s.system == "kb-rag").unwrap();
+        assert_eq!(kbrag.total_reasoning_tokens, 0);
+        assert_eq!(kbrag.cost_cv, 0.0);
+        assert!((kbrag.avg_cost_usd - 0.005).abs() < 1e-9);
+
+        let lc = summary
+            .systems
+            .iter()
+            .find(|s| s.system == "long-context-1m-reasoner")
+            .unwrap();
+        assert_eq!(lc.total_reasoning_tokens, 2000);
+        assert!((lc.avg_reasoning_tokens - 1000.0).abs() < 1e-9);
+        assert_eq!(lc.p50_reasoning_tokens, 600);
+        assert_eq!(lc.p95_reasoning_tokens, 1400);
+        assert!((lc.avg_cost_usd - 0.06).abs() < 1e-9);
+        assert!((lc.max_cost_usd - 0.08).abs() < 1e-9);
+        assert!(lc.cost_cv > 0.4);
+        assert!(
+            summary
+                .paired_p_values
+                .contains_key("kb-rag_vs_long-context-1m-reasoner")
+        );
+
+        let md = render_results_markdown(&summary);
+        assert!(md.contains("Reasoning Token Budget & Tail Predictability"));
+        assert!(md.contains("long-context-1m-reasoner"));
+    }
 }

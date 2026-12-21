@@ -7,7 +7,10 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use kb_eval_verifier::{TokenUsage, estimate_cost_usd};
+use kb_eval_verifier::{
+    REASONING_MODEL_MIN_MAX_TOKENS, TokenUsage, estimate_cost_usd, is_openai_fixed_temperature_model,
+    is_reasoning_model,
+};
 
 /// Thread-safe spend cap enforcing `--max-budget-usd` strictly across concurrent workers.
 #[derive(Clone)]
@@ -74,15 +77,10 @@ pub struct ToolCall {
 #[derive(Debug, Clone)]
 pub struct ToolChatCompletion {
     pub content: Option<String>,
+    pub reasoning_content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
     pub usage: TokenUsage,
     pub cost_usd: f64,
-}
-
-#[derive(Serialize)]
-struct ChatMessage<'a> {
-    role: &'a str,
-    content: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +100,8 @@ struct ChatChoiceMessage {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
     tool_calls: Option<Vec<RawToolCall>>,
 }
 
@@ -117,6 +117,43 @@ struct RawToolFunction {
     name: String,
     #[serde(default)]
     arguments: String,
+}
+
+/// Build an OpenAI-compatible chat completion JSON payload with thinking-model headroom and
+/// host-aware temperature rules.
+#[must_use]
+pub fn build_chat_payload(
+    base_url: &str,
+    model: &str,
+    messages: &[Value],
+    tools: Option<&[Value]>,
+    force_json: bool,
+) -> Value {
+    let mut payload = json!({
+        "model": model,
+        "messages": messages,
+    });
+    let fixed_temp = is_openai_fixed_temperature_model(base_url, model);
+    if !fixed_temp {
+        payload["temperature"] = json!(0.0);
+    }
+    if is_reasoning_model(model) {
+        if fixed_temp {
+            payload["max_completion_tokens"] = json!(REASONING_MODEL_MIN_MAX_TOKENS);
+        } else {
+            payload["max_tokens"] = json!(REASONING_MODEL_MIN_MAX_TOKENS);
+        }
+    }
+    if let Some(t) = tools
+        && !t.is_empty()
+    {
+        payload["tools"] = Value::Array(t.to_vec());
+        payload["tool_choice"] = Value::String("auto".to_owned());
+    }
+    if force_json {
+        payload["response_format"] = json!({ "type": "json_object" });
+    }
+    payload
 }
 
 /// OpenAI-compatible Chat Completions client (DeepSeek, OpenAI, vLLM, etc.).
@@ -140,7 +177,7 @@ impl LlmClient {
     pub fn new(cfg: LlmConfig, budget: BudgetGuard) -> Result<Self> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(180))
+            .timeout(Duration::from_secs(300))
             .build()
             .context("failed to build LLM HTTP client")?;
         Ok(Self { http, cfg, budget })
@@ -149,6 +186,11 @@ impl LlmClient {
     #[must_use]
     pub fn model(&self) -> &str {
         &self.cfg.model
+    }
+
+    #[must_use]
+    pub fn base_url(&self) -> &str {
+        &self.cfg.base_url
     }
 
     pub async fn complete_json(&self, system_prompt: &str, user_prompt: &str) -> Result<ChatCompletion> {
@@ -161,15 +203,11 @@ impl LlmClient {
             format!("{base}/chat/completions")
         };
 
-        let payload = json!({
-            "model": self.cfg.model,
-            "temperature": 0.0,
-            "response_format": { "type": "json_object" },
-            "messages": [
-                ChatMessage { role: "system", content: system_prompt },
-                ChatMessage { role: "user", content: user_prompt },
-            ]
-        });
+        let messages = [
+            json!({ "role": "system", "content": system_prompt }),
+            json!({ "role": "user", "content": user_prompt }),
+        ];
+        let payload = build_chat_payload(&self.cfg.base_url, &self.cfg.model, &messages, None, true);
 
         let mut last_err = None;
         for attempt in 0..3u32 {
@@ -240,20 +278,7 @@ impl LlmClient {
             format!("{base}/chat/completions")
         };
 
-        let mut payload = json!({
-            "model": self.cfg.model,
-            "temperature": 0.0,
-            "messages": messages,
-        });
-        if let Some(t) = tools
-            && !t.is_empty()
-        {
-            payload["tools"] = Value::Array(t.to_vec());
-            payload["tool_choice"] = Value::String("auto".to_owned());
-        }
-        if force_json {
-            payload["response_format"] = json!({ "type": "json_object" });
-        }
+        let payload = build_chat_payload(&self.cfg.base_url, &self.cfg.model, messages, tools, force_json);
 
         let mut last_err = None;
         for attempt in 0..3u32 {
@@ -269,7 +294,7 @@ impl LlmClient {
                 Ok(r) if r.status().is_success() => {
                     let parsed: ChatResponse = r.json().await.context("invalid JSON response from LLM endpoint")?;
                     let first = parsed.choices.into_iter().next();
-                    let (content, tool_calls) = match first {
+                    let (content, reasoning_content, tool_calls) = match first {
                         Some(choice) => {
                             let calls = choice
                                 .message
@@ -282,15 +307,16 @@ impl LlmClient {
                                     arguments: tc.function.arguments,
                                 })
                                 .collect();
-                            (choice.message.content, calls)
+                            (choice.message.content, choice.message.reasoning_content, calls)
                         }
-                        None => (None, Vec::new()),
+                        None => (None, None, Vec::new()),
                     };
                     let usage = parse_usage(&parsed.usage);
                     let cost_usd = estimate_cost_usd(&self.cfg.model, usage);
                     self.budget.record_cost(cost_usd);
                     return Ok(ToolChatCompletion {
                         content,
+                        reasoning_content,
                         tool_calls,
                         usage,
                         cost_usd,
@@ -339,10 +365,15 @@ fn parse_usage(val: &Value) -> TokenUsage {
         .as_u64()
         .or_else(|| val["prompt_tokens_details"]["cached_tokens"].as_u64())
         .unwrap_or(0);
+    let reasoning_tokens = val["completion_tokens_details"]["reasoning_tokens"]
+        .as_u64()
+        .or_else(|| val["reasoning_tokens"].as_u64())
+        .unwrap_or(0);
     TokenUsage {
         prompt_tokens,
         cached_prompt_tokens,
         completion_tokens,
+        reasoning_tokens,
     }
 }
 
@@ -356,5 +387,59 @@ mod tests {
         assert!(g.check_before_call().is_err());
         let g2 = BudgetGuard::new(1.0);
         assert!(g2.check_before_call().is_ok());
+    }
+
+    #[test]
+    fn parses_reasoning_tokens_and_defaults_to_zero_when_absent() {
+        let thinking = json!({
+            "prompt_tokens": 584928,
+            "prompt_cache_hit_tokens": 584700,
+            "completion_tokens": 1420,
+            "completion_tokens_details": { "reasoning_tokens": 1180 }
+        });
+        let u = parse_usage(&thinking);
+        assert_eq!(u.prompt_tokens, 584_928);
+        assert_eq!(u.cached_prompt_tokens, 584_700);
+        assert_eq!(u.completion_tokens, 1_420);
+        assert_eq!(u.reasoning_tokens, 1_180);
+
+        let non_thinking = json!({
+            "prompt_tokens": 500,
+            "prompt_tokens_details": { "cached_tokens": 250 },
+            "completion_tokens": 90
+        });
+        let u2 = parse_usage(&non_thinking);
+        assert_eq!(u2.cached_prompt_tokens, 250);
+        assert_eq!(u2.reasoning_tokens, 0);
+    }
+
+    #[test]
+    fn formats_thinking_model_payloads_with_safe_max_tokens_and_temperature() {
+        let msgs = vec![json!({"role": "user", "content": "hi"})];
+
+        let chat = build_chat_payload("https://api.deepseek.com/v1", "deepseek-chat", &msgs, None, true);
+        assert_eq!(chat["temperature"].as_f64(), Some(0.0));
+        assert!(chat.get("max_tokens").is_none());
+        assert_eq!(chat["response_format"]["type"].as_str(), Some("json_object"));
+
+        let ds_reasoner = build_chat_payload("https://api.deepseek.com/v1", "deepseek-reasoner", &msgs, None, true);
+        assert_eq!(ds_reasoner["temperature"].as_f64(), Some(0.0));
+        assert_eq!(
+            ds_reasoner["max_tokens"].as_u64(),
+            Some(u64::from(REASONING_MODEL_MIN_MAX_TOKENS))
+        );
+
+        let ds_pro = build_chat_payload("https://api.deepseek.com/v1", "deepseek-v4-pro", &msgs, None, false);
+        assert_eq!(
+            ds_pro["max_tokens"].as_u64(),
+            Some(u64::from(REASONING_MODEL_MIN_MAX_TOKENS))
+        );
+
+        let o4 = build_chat_payload("https://api.openai.com/v1", "o4-mini", &msgs, None, true);
+        assert!(o4.get("temperature").is_none());
+        assert_eq!(
+            o4["max_completion_tokens"].as_u64(),
+            Some(u64::from(REASONING_MODEL_MIN_MAX_TOKENS))
+        );
     }
 }

@@ -53,6 +53,8 @@ All tracks run on the exact same LLM (`deepseek-chat`, `temp = 0.0`) with `$0` l
   - `agentic-open` ties `kb-rag` on `obsidian_help_v1` (`100.0%`, `p = 1.0000`) with slightly lower p50 (`3,089 ms` vs. `3,478 ms`), higher `pass^3` (`100.0%` vs. `91.7%`), and higher Rubric #3 entailment (`98.4%` vs. `96.7%`), while costing slightly more per verified answer (`$0.00656` vs. `$0.00644`), requiring `215.41 MiB` server-side index storage and `13 min` of MPS embedding (vs. `kb-rag`'s `0 B` server storage and `<1 s` cold indexing), and trailing on `scale_kb_v2` `pass^3` (`75.0%` vs. `100.0%`), `temporal_superseded` (`66.7%` vs. `100.0%`), p50/p95 latency (`3,413 / 8,853 ms` vs. `3,049 / 6,620 ms`), and `scale_kb_v2` Rubric #3 (`91.3%` vs. `100.0%`).
   - Single-shot `bm25-fixed`/`hybrid-open` are `3–3.5×` faster and `5–8×` cheaper, but drop to `66.7%`/`72.2%` (`p <= 0.002`) on real-world `obsidian_help_v1` (`20.0%` on multi-doc cross-links).
 
+- **Reasoning-Token & Predictable-Cost Track (`scale_kb_v2`, `1,240` notes / `585K` tokens, `deepseek-reasoner`):** On the exact same `48` hard cases (see [**`RESULTS.md` Part III**](RESULTS.md#part-iii--reasoning-token--predictable-cost-track-datasetsscale_kb_v2-1240-notes--585k-tokens)), adding reasoning tokens does **not** rescue 128K truncation (`long-context-128k-reasoner`: `43.8%`, `p = 0.0005`, burning `56%` more reasoning tokens). Full-vault `long-context-1m-reasoner` scores `95.8%` (`p = 0.2694` vs. `kb-rag-reasoner`'s `100.0%`, `p = 0.7651` vs. non-thinking `kb-rag` `deepseek-chat`'s `97.9%` — both misses were comparison footnotes on `tmp-02`/`tmp-06` with exact historical keypoints) at lower latency (`2,492 / 4,201 ms` vs. `3,447 / 7,670 ms`) — while `kb-rag-reasoner` uses `15.0×` fewer prompt tokens (`1.87M` vs. `28.08M`), `-8.9%` mean / `-23.6%` median reasoning tokens (`182 / 126` vs. `200 / 165`), `9.5×` lower standardized cost (`$0.00965` vs. `$0.09176`; `2.7×` lower even under V4.1-Flash's `$0.006/M` cached rate, and `14.6×` lower uncached after edits), `9.7×` lower max single-query cost (`$0.03320` vs. `$0.32223`), and higher Rubric #3 entailment (`98.9%` vs. `94.4%`).
+
 ---
 
 ## Full Reproduction Guide
@@ -137,18 +139,37 @@ cargo run --release -p kb-eval-bench -- run \
   --pass-k 3 \
   --concurrency 4 \
   --max-budget-usd 2.00
+
+# Run Reasoning-Token & Predictable-Cost Track (`deepseek-reasoner`) into isolated `results/reasoning_track_v1`
+KB_BENCH_LLM_MODEL="deepseek-reasoner" cargo run --release -p kb-eval-bench -- run \
+  --dataset-dir datasets/scale_kb_v2 \
+  --out-dir results/reasoning_track_v1 \
+  --systems long-context-128k \
+  --system-suffix -reasoner \
+  --pass-k 1 \
+  --concurrency 2 \
+  --max-budget-usd 1.50
+
+KB_BENCH_LLM_MODEL="deepseek-reasoner" cargo run --release -p kb-eval-bench -- run \
+  --dataset-dir datasets/scale_kb_v2 \
+  --out-dir results/reasoning_track_v1 \
+  --systems long-context-1m \
+  --system-suffix -reasoner \
+  --pass-k 1 \
+  --concurrency 1 \
+  --max-budget-usd 5.00
 ```
 
 ---
 
 ## Workspace Layout
 
-- [`crates/kb-eval-verifier`](crates/kb-eval-verifier/) — Pure-Rust deterministic verifier library: safe path containment, Markdown/PDF/DOCX on-disk extractors with filesystem `mtime`, verbatim quote alignment, CJK spacing normalization, verified zero-count false-presupposition handling, structured fresh-vs-stale mutation commentary checks, BLAKE3 digest verification, seeded bootstrap 95% CIs (`SplitMix64`), paired bootstrap p-values, `pass@1` vs. `pass^k`, and token pricing.
+- [`crates/kb-eval-verifier`](crates/kb-eval-verifier/) — Pure-Rust deterministic verifier library: safe path containment, Markdown/PDF/DOCX on-disk extractors with filesystem `mtime`, verbatim quote alignment, CJK spacing normalization, verified zero-count false-presupposition handling, structured fresh-vs-stale mutation commentary checks, BLAKE3 digest verification, seeded bootstrap 95% CIs (`SplitMix64`), paired bootstrap p-values, `pass@1` vs. `pass^k`, cost predictability (`p50`/`p95`/`max`/CV), and token pricing.
 - [`crates/kb-eval-bench`](crates/kb-eval-bench/) — Pure-Rust CLI (`--offline-demo`, `generate-scale-v2`, `fetch-obsidian-help`, `run`, `mutate`, `judge`, `report`, `fetch-scale`), CJK-aware Okapi BM25, heading-aware chunker, E5-prefixed RRF hybrid baseline (with disk vector caching), equal-compute `agentic-open` multi-step tool loop, `long-context` / `long-context-1m` (warmup-verified sequential prefix caching) / `long-context-128k` (with binary `mtime` fallback), generic HTTP/MCP adapter, and Live Vault Mutation runner.
 - [`datasets/obsidian_help_v1`](datasets/obsidian_help_v1/) — `v0.3.0` external real-world `6,557`-note (`12.0M`-token) corpus (`manifest.json` pinning `obsidianmd/obsidian-help@50c20c5bae84`, 36 objective EN/ZH/multi-doc/false-premise cases).
 - [`datasets/scale_kb_v2`](datasets/scale_kb_v2/) — Synthetic `1,240`-file diagnostic corpus (`manifest.json` with verified BLAKE3 tree hashes, deterministic binary `mtime`s, 48 cases, 6 live mutation cases).
 - [`datasets/personal_kb_v1`](datasets/personal_kb_v1/) — Immutable `v0.1.0` 83-file synthetic vault + 70 cases + 8 live mutation cases.
-- [`results/`](results/) — Immutable `v0.1.0` results (`results/traces/`), `scale_kb_v2` results (`results/scale_v2/`), and `v0.3.0` real-world `obsidian_help_v1` results (`results/obsidian_help_v1/`).
+- [`results/`](results/) — Immutable `v0.1.0` results (`results/traces/`), `scale_kb_v2` results (`results/scale_v2/`), `v0.3.0` real-world `obsidian_help_v1` results (`results/obsidian_help_v1/`), and Reasoning-Token & Predictable-Cost Track results (`results/reasoning_track_v1/`).
 
 ## Contributing & Security
 

@@ -309,6 +309,11 @@ pub fn normalize_black_box_response(val: &Value, measured_latency_ms: u64) -> Sy
             .as_u64()
             .or_else(|| val["usage"]["completion_tokens"].as_u64())
             .unwrap_or(0),
+        reasoning_tokens: val["reasoning_tokens"]
+            .as_u64()
+            .or_else(|| val["usage"]["reasoning_tokens"].as_u64())
+            .or_else(|| val["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64())
+            .unwrap_or(0),
     };
 
     let trace_id = val["trace_id"].as_str().map(str::to_owned);
@@ -400,6 +405,7 @@ mod tests {
             "prompt_tokens": 1200,
             "cached_prompt_tokens": 600,
             "completion_tokens": 80,
+            "reasoning_tokens": 45,
             "trace_id": "tr-1"
         });
         let ans = normalize_black_box_response(&kb_rag_json, 450);
@@ -408,6 +414,7 @@ mod tests {
         assert_eq!(ans.citations[0].path, "policies/sla.md");
         assert_eq!(ans.citations[0].start_line, 4);
         assert_eq!(ans.usage.cached_prompt_tokens, 600);
+        assert_eq!(ans.usage.reasoning_tokens, 45);
     }
 
     #[test]

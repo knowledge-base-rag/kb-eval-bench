@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 use kb_eval_verifier::document::resolve_contained_path;
 use kb_eval_verifier::{
-    AnswerStatus, LoadedDocument, SystemAnswer, TokenUsage, load_vault_document, normalize_rel_path,
+    AnswerStatus, LoadedDocument, SystemAnswer, TokenUsage, is_deepseek_thinking_model, load_vault_document,
+    normalize_rel_path,
 };
 
 use crate::baselines::{BASELINE_CITATION_SYSTEM_PROMPT, parse_baseline_json};
@@ -288,7 +289,8 @@ pub async fn run_agentic_open(
             break;
         }
 
-        // Record assistant tool_calls turn in OpenAI chat message format.
+        // Record assistant tool_calls turn in OpenAI chat message format, preserving
+        // `reasoning_content` for DeepSeek thinking models so multi-turn tool calls never HTTP 400.
         let tool_call_values: Vec<Value> = comp
             .tool_calls
             .iter()
@@ -303,11 +305,20 @@ pub async fn run_agentic_open(
                 })
             })
             .collect();
-        messages.push(json!({
+        let mut assistant_msg = json!({
             "role": "assistant",
             "content": comp.content.unwrap_or_default(),
             "tool_calls": tool_call_values,
-        }));
+        });
+        let emit_rc = match comp.reasoning_content.as_deref() {
+            Some(rc) if !rc.is_empty() => true,
+            Some(_) => is_deepseek_thinking_model(llm.base_url(), llm.model()),
+            None => false,
+        };
+        if emit_rc && let Some(rc) = comp.reasoning_content {
+            assistant_msg["reasoning_content"] = Value::String(rc);
+        }
+        messages.push(assistant_msg);
 
         // Execute each requested tool call deterministically against the local hybrid index / vault.
         for tc in &comp.tool_calls {

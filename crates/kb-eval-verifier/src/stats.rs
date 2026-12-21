@@ -139,7 +139,7 @@ pub fn compute_reliability(case_trials: &[Vec<bool>], resamples: usize, seed: u6
     }
 }
 
-/// Nearest-rank percentile (`pct` in `0.0..=100.0`) for latency vectors.
+/// Nearest-rank percentile (`pct` in `0.0..=100.0`) for latency or token-count vectors.
 #[must_use]
 pub fn percentile_u64(values: &[u64], pct: f64) -> u64 {
     if values.is_empty() {
@@ -151,6 +151,58 @@ pub fn percentile_u64(values: &[u64], pct: f64) -> u64 {
     let rank = ((clamped / 100.0) * sorted.len() as f64).ceil() as usize;
     let idx = rank.saturating_sub(1).min(sorted.len() - 1);
     sorted[idx]
+}
+
+/// Nearest-rank percentile (`pct` in `0.0..=100.0`) for floating-point cost vectors.
+#[must_use]
+pub fn percentile_f64(values: &[f64], pct: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let clamped = pct.clamp(0.0, 100.0);
+    let rank = ((clamped / 100.0) * sorted.len() as f64).ceil() as usize;
+    let idx = rank.saturating_sub(1).min(sorted.len() - 1);
+    sorted[idx]
+}
+
+/// Per-query cost predictability summary (`avg`, `p50`, `p95`, `max`, and coefficient of variation `std / mean`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct CostPredictability {
+    pub avg_cost_usd: f64,
+    pub p50_cost_usd: f64,
+    pub p95_cost_usd: f64,
+    pub max_cost_usd: f64,
+    /// Sample standard deviation divided by mean (`0.0` when `n <= 1` or `mean <= 0`).
+    pub cost_cv: f64,
+}
+
+/// Compute per-query cost distribution and coefficient of variation (`sample_std / mean`).
+#[must_use]
+pub fn compute_cost_predictability(costs: &[f64]) -> CostPredictability {
+    if costs.is_empty() {
+        return CostPredictability::default();
+    }
+    let n = costs.len() as f64;
+    let mean = costs.iter().sum::<f64>() / n;
+    let p50 = percentile_f64(costs, 50.0);
+    let p95 = percentile_f64(costs, 95.0);
+    let max = costs.iter().copied().fold(0.0_f64, f64::max);
+    let cv = if costs.len() <= 1 || mean <= 1e-12 {
+        0.0
+    } else {
+        let var = costs.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / (n - 1.0);
+        let ratio = var.sqrt() / mean;
+        if ratio < 1e-12 { 0.0 } else { ratio }
+    };
+    CostPredictability {
+        avg_cost_usd: mean,
+        p50_cost_usd: p50,
+        p95_cost_usd: p95,
+        max_cost_usd: max,
+        cost_cv: cv,
+    }
 }
 
 #[cfg(test)]
@@ -182,9 +234,22 @@ mod tests {
     }
 
     #[test]
-    fn percentiles_work() {
+    fn percentiles_and_cost_predictability_work() {
         let v = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
         assert_eq!(percentile_u64(&v, 50.0), 50);
         assert_eq!(percentile_u64(&v, 95.0), 100);
+
+        let costs = vec![0.01, 0.01, 0.01, 0.05];
+        let cp = compute_cost_predictability(&costs);
+        assert!((cp.avg_cost_usd - 0.02).abs() < 1e-12);
+        assert!((cp.p50_cost_usd - 0.01).abs() < 1e-12);
+        assert!((cp.p95_cost_usd - 0.05).abs() < 1e-12);
+        assert!((cp.max_cost_usd - 0.05).abs() < 1e-12);
+        // Sample variance = (3*(0.01)^2 + (0.03)^2) / 3 = 0.0012 / 3 = 0.0004 => std = 0.02 => CV = 1.0
+        assert!((cp.cost_cv - 1.0).abs() < 1e-9);
+
+        let constant = compute_cost_predictability(&[0.05, 0.05, 0.05]);
+        assert_eq!(constant.cost_cv, 0.0);
+        assert_eq!(compute_cost_predictability(&[]).avg_cost_usd, 0.0);
     }
 }

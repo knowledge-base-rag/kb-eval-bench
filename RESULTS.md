@@ -1,6 +1,6 @@
-# `kb-eval-bench` Published Benchmark Results (`v0.3.0` + `kb-rag v0.12.0` Refresh; Immutable `v0.1.0` & Open Baseline Traces)
+# `kb-eval-bench` Published Benchmark Results (`v0.3.0` + Reasoning-Token Track `v1`; Immutable `v0.1.0` & Open Baseline Traces)
 
-> **Radical Transparency & Fairness Principle:** Every number below comes directly from raw, unedited JSONL traces checked into [`results/obsidian_help_v1/traces/`](results/obsidian_help_v1/traces/) (`v0.3.0`, external real-world `6,557`-note corpus), [`results/scale_v2/traces/`](results/scale_v2/traces/) (`1,240`-note synthetic diagnostic track), and [`results/traces/`](results/traces/) (`v0.1.0`, `83`-note synthetic diagnostic track — preserved 100% immutable), machine-aggregated into their respective `summary.json` files. We benchmark against **both** single-shot RAG (`bm25-fixed`, `hybrid-open`), **equal-compute open agentic RAG** (`agentic-open`), and **honest 1M-window & 128K-capped long-context** (`long-context-1m`, `long-context-128k`) on the exact same LLM (`deepseek-chat`, `temperature = 0.0`), never overclaim `p > 0.05` differences, and explicitly highlight every axis where baselines tie or beat `kb-rag`.
+> **Radical Transparency & Fairness Principle:** Every number below comes directly from raw, unedited JSONL traces checked into [`results/obsidian_help_v1/traces/`](results/obsidian_help_v1/traces/) (`v0.3.0`, external real-world `6,557`-note corpus), [`results/scale_v2/traces/`](results/scale_v2/traces/) (`1,240`-note synthetic diagnostic track), [`results/reasoning_track_v1/traces/`](results/reasoning_track_v1/traces/) (`scale_kb_v2` Reasoning-Token & Predictable-Cost Track on `deepseek-reasoner`), and [`results/traces/`](results/traces/) (`v0.1.0`, `83`-note synthetic diagnostic track — preserved 100% immutable), machine-aggregated into their respective `summary.json` files. We benchmark against single-shot RAG (`bm25-fixed`, `hybrid-open`), **equal-compute open agentic RAG** (`agentic-open`), **honest 1M-window & 128K-capped long-context** (`long-context-1m`, `long-context-128k`), and **reasoning-model tracks** (`long-context-1m-reasoner`, `long-context-128k-reasoner`, `kb-rag-reasoner`), never overclaim `p > 0.05` differences, and explicitly highlight every axis where baselines tie or beat `kb-rag`.
 
 ---
 
@@ -201,7 +201,59 @@ Files are mutated on disk mid-benchmark and re-queried after `250–400 ms`. Sta
 
 ---
 
-# Part III — Immutable Small Synthetic Track (`datasets/personal_kb_v1`, `v0.1.0`, `83` Notes)
+# Part III — Reasoning-Token & Predictable-Cost Track (`datasets/scale_kb_v2`, `1,240` Notes / `585K` Tokens)
+
+*Published `2026-12-22`. Tests two core questions on the exact same `48` hard `scale_kb_v2` cases (`1,240` notes, `584,928` verified DeepSeek tokens — fitting comfortably inside 1M thinking windows): (1) **Same-model structured vs. raw (`kb-rag-reasoner` vs. `long-context-1m-reasoner` / `long-context-128k-reasoner` on `deepseek-reasoner`)** — how much structured zero-retention retrieval changes verified accuracy, reasoning tokens, tail cost ceiling, and claim entailment; and (2) **Cheap non-thinking model + structured infra vs. raw frontier thinking (`kb-rag` on `deepseek-chat` vs. `long-context-1m-reasoner` on `deepseek-reasoner`)** — testing whether verified retrieval with a non-thinking model matches raw 1M thinking at a fraction of the cost and `0` reasoning tokens. All prior traces in `results/scale_v2/`, `results/obsidian_help_v1/`, and `results/traces/` remain 100% byte-immutable; new traces live exclusively in [`results/reasoning_track_v1/`](results/reasoning_track_v1/).*
+
+## Provenance, Pricing Transparency & Actual Spend (`reasoning_track_v1`)
+
+| Field | Value |
+|---|---|
+| **Date** | `2026-12-22` |
+| **Dataset** | `datasets/scale_kb_v2` (`1,240` files, `584,928` verified prompt tokens, `48` cases incl. `12` false-premise traps) |
+| **Models & Rate Card (`pricing.rs`, Standard tier, matching `kb-rag`)** | `deepseek-chat`: `$0.27` uncached in / `$0.07` cached in / `$1.10` out per 1M · `deepseek-reasoner`: `$0.55` / `$0.14` / `$2.19` · `deepseek-flash` (V4.1-Flash): `$0.30` / `$0.006` / `$1.20` · `deepseek-v4-pro`: `$1.32` / `$0.044` / `$3.96` *(all completion rates include reasoning tokens)* |
+| **Dual Rate-Card Note (Radical Transparency)** | On `2026-12-22`, `api.deepseek.com` routed both `deepseek-chat` and `deepseek-reasoner` to underlying `"model": "deepseek-flash"` (DeepSeek-V4.1-Flash 1M, non-thinking vs. thinking). Below we report **both** the standardized `kb-eval-verifier` rate (`$0.55/$0.14/$2.19` for `deepseek-reasoner`, matching `kb-rag/crates/kb-agent-core/src/pricing.rs`) **and** the recomputed V4.1-Flash Standard rate (`$0.30/$0.006/$1.20`), plus exact token counts so any reader can apply any rate card. |
+| **Actual Live DeepSeek API Spend** | **`2.04 CNY` (`~$0.28 USD` actual off-peak balance delta: `28.14 → 26.10 CNY`)** across all `144` live `deepseek-reasoner` queries + `1` smoke check (vs. `$5.4268` under the legacy `$0.55/$0.14/$2.19` rate card; `$0.6056` under V4.1-Flash Standard rates). `kb-rag (deepseek-chat)` reuses immutable `results/scale_v2/traces/kb-rag.jsonl` (`$0` extra spend). |
+| **Black-Box Target & Zero-Retention Check** | Isolated local `kb-rag` (`reasoning_tokens` telemetry wired in `AskVaultResult`) + `kb-rag-agent v0.12.1` (`--ingest-mode auto-verified-only`) hit strictly via REST `POST /api/v1/vaults/{id}/ask`. Postgres 17 verified BEFORE and AFTER all `48` queries: **`vault_files = 0`, `vault_links = 0`, `vault_sync_staged_files = 0`**. |
+| **Cross-Family Rubric #3 Judge** | `gemini-4-neon` via `agy-run --no-tools` (`$0`, `50` verdicts across all 3 new tracks; `20` cases each for `kb-rag-reasoner` & `long-context-1m-reasoner`, `10` non-abstained answerable cases for `long-context-128k-reasoner`) |
+| **Raw Traces & Summary** | [`results/reasoning_track_v1/traces/`](results/reasoning_track_v1/traces/) · [`results/reasoning_track_v1/summary.json`](results/reasoning_track_v1/summary.json) |
+
+## 1. Headline Accuracy, Reasoning Tokens & Rubric #3 Entailment (`scale_kb_v2`, 48 Cases)
+
+| System | Model | Verified Answer Rate (95% CI) | On-Disk Quote Align | FAR ↓ | FRR ↓ | Reasoning Tok (Avg / p50 / p95 / Total) | Prompt Tok (48 cases) | Rubric #3 Claim Entailment |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `kb-rag` *(immutable `scale_v2` baseline)* | `deepseek-chat` | **97.9%** [93.8, 100.0] *(`47/48`)* | 97.2% | **0.0%** | 2.8% | **0 / 0 / 0 / 0** *(`-100%`)* | `2.14M` *(`80.9%` cached)* | **100.0%** *(`87/87`, `20` cases)* |
+| `long-context-128k-reasoner` *(newest `203/1,240`)* | `deepseek-reasoner` | **43.8%** [29.2, 58.3] *(`21/48`)* | 97.2% | 8.3% | 72.2% | `313 / 233 / 696 / 15,031` | `4.52M` *(`97.7%` cached)* | 86.1% *(`31/36`, `10` cases)* |
+| `long-context-1m-reasoner` *(full 585K vault)* | `deepseek-reasoner` | **95.8%** [89.6, 100.0] *(`46/48`)* | **100.0%** | **0.0%** | **0.0%** | `200 / 165 / 412 / 9,582` | `28.08M` *(`97.9%` cached; `99.96%` post-warmup)* | 94.4% *(`67/71`, `20` cases)* |
+| **`kb-rag-reasoner`** *(black-box REST)* | `deepseek-reasoner` | **100.0%** [100.0, 100.0] *(`48/48`)* | **100.0%** | **0.0%** | **0.0%** | **`182 / 126 / 556 / 8,729`** *(`-8.9%` avg / `-23.6%` p50 vs. `1m`)* | **`1.87M`** *(`15.0×` fewer than `1m`)* | **98.9%** *(`90/91`, `20` cases)* |
+
+- **Paired Bootstrap Significance (`B = 2,000`, `seed = 141`, `48` paired cases, Verified Answer Rate):**
+  - `kb-rag-reasoner` (`100.0%`) vs. `long-context-128k-reasoner` (`43.8%`): **`+56.2 pp` (`p = 0.0005`, statistically significant)**
+  - `kb-rag` (`97.9%`, `deepseek-chat`) vs. `long-context-128k-reasoner` (`43.8%`): **`+54.2 pp` (`p = 0.0005`, statistically significant)**
+  - `kb-rag-reasoner` (`100.0%`) vs. `long-context-1m-reasoner` (`95.8%`): `+4.2 pp` (**`p = 0.2694`, *not* statistically significant at `α = 0.05`**)
+  - `kb-rag` (`97.9%`, `deepseek-chat`) vs. `long-context-1m-reasoner` (`95.8%`): `+2.1 pp` (**`p = 0.7651`, *not* statistically significant — non-thinking `deepseek-chat` + `kb-rag` statistically matches raw 1M thinking**)
+  - `kb-rag-reasoner` (`100.0%`) vs. `kb-rag` (`97.9%`, `deepseek-chat`): `+2.1 pp` (**`p = 0.6427`, *not* statistically significant**; thinking resolves `nol-06`, the lone EN→ZH indirect needle)
+
+## 2. Cost Predictability, Uncached Worst-Case & Latency (`scale_kb_v2`)
+
+| System | Cost / Verified *(Std `pricing.rs`)* | Uncached / Verified *(Std `pricing.rs`)* | Cost / Verified *(V4.1-Flash `$0.30/$0.006/$1.20`)* | Uncached / Verified *(V4.1-Flash)* | Avg / p50 / p95 / Max Query Cost *(Std)* | Cost CV | p50 / p95 Latency | Persisted / Egress |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `kb-rag` (`deepseek-chat`) | **`$0.00553`** | **`$0.01289`** | `$0.00349` | `$0.01431` | `$0.00542` / `$0.00430` / `$0.01029` / `$0.03187` | `0.84` | `3,049 / 6,620 ms` | **0 B** *(targeted reads)* |
+| `long-context-128k-reasoner` | `$0.03536` | `$0.12158` | `$0.00450` | `$0.06632` | `$0.01547` / `$0.01438` / `$0.01613` / `$0.05481` | `0.38` | `2,623 / 5,200 ms` | **0 B** *(ships `342 KiB`/call)* |
+| `long-context-1m-reasoner` | `$0.09176` *(`9.5×` `kb-rag-r` / `16.6×` `kb-rag`)* | `$0.33670` *(`14.6×` `kb-rag-r`)* | `$0.00802` *(`2.7×` `kb-rag-r`)* | `$0.18366` *(`14.6×` `kb-rag-r`)* | `$0.08793` / `$0.08287` / `$0.08403` / `$0.32223` | `0.39` | **`2,492 / 4,201 ms`** | **0 B** *(ships `2.10 MiB`/call)* |
+| **`kb-rag-reasoner`** | **`$0.00965`** | **`$0.02306`** | **`$0.00297`** | **`$0.01258`** | `$0.00965` / `$0.00910` / `$0.01733` / **`$0.03320`** | `0.58` | `3,447 / 7,670 ms` | **0 B** *(verified `0/0/0`)* |
+
+**Key Findings & Where Reasoning Baselines Tie or Beat `kb-rag`:**
+1. **Thinking Does NOT Rescue Truncation (`long-context-128k-reasoner`: `43.8%`, `p = 0.0005`):** Adding reasoning tokens to a 128K recency-capped window (`203/1,240` notes) slightly *lowered* Verified Answer Rate (`45.8% → 43.8%`), slowed p50/p95 latency (`1,468/2,011 ms → 2,623/5,200 ms`), and burned **`56%` more reasoning tokens** (`313` avg / `696` p95 vs. `200` / `412` on `1m-reasoner`) agonizing over missing documents. *(Honest failure note: on `trp-03`, `long-context-128k-reasoner` spent `1,090` reasoning tokens and explicitly wrote `"无法确认名为‘极光星云’的项目"`, but emitted `"status": "partial"` with a citation to an unrelated active file, triggering a false answer under deterministic verification.)*
+2. **Same-Model Structured Retrieval Cuts Cost `9.5×` (`2.7×` V4.1-Flash Cached / `14.6×` Uncached) & Prompt Tokens `15.0×`, With Higher Entailment (`98.9%` vs. `94.4%`):** On `deepseek-reasoner`, `kb-rag-reasoner` reaches **`100.0%` (`48/48`)** — solving `nol-06` via `1,004` reasoning tokens across multi-turn retrieval — while using `15.0×` fewer prompt tokens (`1.87M` vs. `28.08M`), `-8.9%` mean / `-23.6%` median reasoning tokens (`182 / 126` vs. `200 / 165`), `9.7×` lower single-query max cost ceiling (`$0.03320` vs. `$0.32223`), and higher Rubric #3 claim entailment (**`98.9%`** [`90/91`, `0` unsupported, `0` contradicted] vs. `94.4%` [`67/71`, `3` unsupported]).
+3. **Cheap Non-Thinking Model + Structured Retrieval Matches Raw 1M Thinking (`kb-rag` `97.9%` vs. `long-context-1m-reasoner` `95.8%`, `p = 0.7651`):** Structured retrieval lets non-thinking `deepseek-chat` match raw 1M thinking accuracy with **`0` reasoning tokens (`-100%`)**, **`16.6×` lower standardized cost** (`$0.00553` vs. `$0.09176`; `2.3×` cheaper even under V4.1-Flash's `$0.006/M` cached rate, and **`12.8×` cheaper uncached**), and **`100.0%` (`87/87`) Rubric #3 claim entailment** (vs. `94.4%`).
+4. **Honesty Note — Where `long-context-1m-reasoner` Ties or Beats `kb-rag-reasoner`:**
+   - **Accuracy gap is not statistically significant (`p = 0.2694`) and both misses were overly helpful comparison footnotes:** On both `tmp-02` and `tmp-06`, `long-context-1m-reasoner` extracted the **exact right historical keypoints (`2/2` and `1/1`) with `100.0%` quote alignment**, and failed `verified_pass` strictly because it appended a helpful *"Note: superseded by v4, which sets 18% / 90 days"* footnote that tripped the strict `forbidden_substrings` check.
+   - **Latency, p95 reasoning tokens, and static-cache relative CV:** When a vault fits inside 1M tokens and stays unedited, `long-context-1m-reasoner` is **`1.38×` faster at p50 (`2,492 ms` vs. `3,447 ms`) and `1.83×` faster at p95 (`4,201 ms` vs. `7,670 ms`)**, has lower p95 reasoning tokens (`412` vs. `556`), and shows lower relative Cost CV (`0.39` vs. `0.58`) because static prefix-cached stuffing pays a uniform high floor (`~$0.083/call`) until any vault edit triggers a `3.9×` spike (`$0.32223`), whereas multi-turn `kb-rag-reasoner` scales cost with query difficulty (`$0.00910` p50, `$0.03320` max). On real `6,557`-note vaults (`obsidian_help_v1`, `12.0M` tokens), 1M stuffing remains `0%` feasible (`HTTP 400`).
+
+---
+
+# Part IV — Immutable Small Synthetic Track (`datasets/personal_kb_v1`, `v0.1.0`, `83` Notes)
 
 *Preserved 100% immutable from `v0.1.0` ([`results/traces/`](results/traces/), [`results/summary.json`](results/summary.json), `$0.8297` measured DeepSeek spend across `536` live queries; `kb-rag` `9b2c561` + `kb-rag-agent v0.11.0` `e65c7bf`; Postgres `0/0/0` zero-retention verified).*
 
