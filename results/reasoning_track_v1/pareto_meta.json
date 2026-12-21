@@ -1,0 +1,23 @@
+[
+  {
+    "system": "kb-rag-reasoner",
+    "model": "deepseek-reasoner",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 150,
+    "architecture_note": "Zero-retention Live On-Demand Tunnel (kb-rag + kb-rag-agent v0.12.1 on deepseek-reasoner, Read-Ledger verified citations, 0 B customer notes persisted on server)"
+  },
+  {
+    "system": "long-context-128k-reasoner",
+    "model": "deepseek-reasoner",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 0,
+    "architecture_note": "Recency-capped 128K-safe window (203/1240 newest files, 342 KiB, ~91659 est tokens, prefix-cached; 0 B persisted)"
+  },
+  {
+    "system": "long-context-1m-reasoner",
+    "model": "deepseek-reasoner",
+    "persisted_server_bytes": 0,
+    "incremental_update_ms": 0,
+    "architecture_note": "Full vault stuffed into 1M-window prompt (2.10 MiB, 584953 verified prompt tokens, sequential prefix-cached; 0 B persisted, full-vault egress every call)"
+  }
+]

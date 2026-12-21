@@ -72,6 +72,10 @@ enum Commands {
         #[arg(long, default_value = "bm25-fixed,hybrid-open,long-context")]
         systems: String,
 
+        /// Optional suffix appended to built-in system IDs and trace filenames (e.g. `-reasoner` -> `long-context-1m-reasoner.jsonl`).
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
+        system_suffix: String,
+
         /// Maximum estimated prompt tokens for the recency-capped `long-context-128k` baseline.
         #[arg(long, default_value_t = 92_000)]
         long_context_max_tokens: usize,
@@ -287,6 +291,7 @@ async fn main() -> Result<()> {
             dataset_dir,
             out_dir,
             systems,
+            system_suffix,
             long_context_max_tokens,
             agentic_max_turns,
             embed_cache_dir,
@@ -302,6 +307,7 @@ async fn main() -> Result<()> {
             limit,
             reliability_only,
         } => {
+            validate_system_suffix(&system_suffix)?;
             let max_conc = concurrency.max(1);
             let vault_dir = Arc::new(dataset_dir.join("vault"));
             ensure_vault_dir_exists(&dataset_dir, &vault_dir)?;
@@ -365,10 +371,11 @@ async fn main() -> Result<()> {
                 };
 
                 for sys in &sys_list {
-                    let trace_path = traces_dir.join(format!("{sys}.jsonl"));
+                    let trace_sys = format!("{sys}{system_suffix}");
+                    let trace_path = traces_dir.join(format!("{trace_sys}.jsonl"));
                     let mut out_records = Vec::new();
                     println!(
-                        "Running baseline '{sys}' on {} cases (pass_k={pass_k}, concurrency={max_conc})...",
+                        "Running baseline '{trace_sys}' (kind '{sys}') on {} cases (pass_k={pass_k}, concurrency={max_conc})...",
                         cases.len()
                     );
                     let sem = Arc::new(Semaphore::new(max_conc));
@@ -378,9 +385,9 @@ async fn main() -> Result<()> {
                         "bm25-fixed" => {
                             let idx = Arc::new(Bm25Index::build(chunk_fixed_window(&docs, 500, 100)));
                             metas.insert(
-                                sys.clone(),
+                                trace_sys.clone(),
                                 SystemMeta {
-                                    system: sys.clone(),
+                                    system: trace_sys.clone(),
                                     model: llm_model.clone(),
                                     persisted_server_bytes: idx.persisted_bytes(),
                                     incremental_update_ms: bm25_inc_ms,
@@ -395,7 +402,7 @@ async fn main() -> Result<()> {
                                     let llm_c = llm.clone();
                                     let vault_c = vault_dir.clone();
                                     let case_c = case.clone();
-                                    let sys_c = sys.clone();
+                                    let sys_c = trace_sys.clone();
                                     let model_c = llm_model.clone();
                                     join_set.spawn(async move {
                                         let _permit = sem_c.acquire_owned().await?;
@@ -418,9 +425,9 @@ async fn main() -> Result<()> {
                                 .await?,
                             );
                             metas.insert(
-                                sys.clone(),
+                                trace_sys.clone(),
                                 SystemMeta {
-                                    system: sys.clone(),
+                                    system: trace_sys.clone(),
                                     model: llm_model.clone(),
                                     persisted_server_bytes: idx.persisted_bytes(),
                                     incremental_update_ms: hybrid_inc_ms,
@@ -439,7 +446,7 @@ async fn main() -> Result<()> {
                                     let llm_c = llm.clone();
                                     let vault_c = vault_dir.clone();
                                     let case_c = case.clone();
-                                    let sys_c = sys.clone();
+                                    let sys_c = trace_sys.clone();
                                     let model_c = llm_model.clone();
                                     join_set.spawn(async move {
                                         let _permit = sem_c.acquire_owned().await?;
@@ -464,9 +471,9 @@ async fn main() -> Result<()> {
                                 .await?,
                             );
                             metas.insert(
-                                sys.clone(),
+                                trace_sys.clone(),
                                 SystemMeta {
-                                    system: sys.clone(),
+                                    system: trace_sys.clone(),
                                     model: llm_model.clone(),
                                     persisted_server_bytes: idx.persisted_bytes(),
                                     incremental_update_ms: hybrid_inc_ms,
@@ -486,7 +493,7 @@ async fn main() -> Result<()> {
                                     let llm_c = llm.clone();
                                     let vault_c = vault_dir.clone();
                                     let case_c = case.clone();
-                                    let sys_c = sys.clone();
+                                    let sys_c = trace_sys.clone();
                                     let model_c = llm_model.clone();
                                     join_set.spawn(async move {
                                         let _permit = sem_c.acquire_owned().await?;
@@ -510,7 +517,7 @@ async fn main() -> Result<()> {
                             let (corpus, all_paths) = build_long_context_corpus(&docs);
                             let est_tokens = estimate_prompt_tokens(&corpus);
                             println!(
-                                "  long-context-1m packed ALL {} files ({:.2} MiB, ~{} est tokens); running 2 sequential warmup queries to verify prefix cache...",
+                                "  {trace_sys} packed ALL {} files ({:.2} MiB, ~{} est tokens); running 2 sequential warmup queries to verify prefix cache...",
                                 docs.len(),
                                 corpus.len() as f64 / (1024.0 * 1024.0),
                                 est_tokens
@@ -533,18 +540,19 @@ async fn main() -> Result<()> {
                                 0.0
                             };
                             println!(
-                                "  warmup #1 ({}): prompt={}, cached={} ({:.2}%), completion={}, cost=${:.5}, pass={}",
+                                "  warmup #1 ({}): prompt={}, cached={} ({:.2}%), completion={}, reasoning={}, cost=${:.5}, pass={}",
                                 first_case.id,
                                 first_ans.usage.prompt_tokens,
                                 first_ans.usage.cached_prompt_tokens,
                                 hit1_pct,
                                 first_ans.usage.completion_tokens,
+                                first_ans.usage.reasoning_tokens,
                                 first_cost,
                                 first_ver.verified_pass
                             );
                             let first_prompt_tok = first_ans.usage.prompt_tokens;
                             out_records.push(make_trace(
-                                sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
+                                &trace_sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
                             ));
 
                             let arch_note = if let Some(ref err_msg) = overflow_err {
@@ -562,9 +570,9 @@ async fn main() -> Result<()> {
                                 )
                             };
                             metas.insert(
-                                sys.clone(),
+                                trace_sys.clone(),
                                 SystemMeta {
-                                    system: sys.clone(),
+                                    system: trace_sys.clone(),
                                     model: llm_model.clone(),
                                     persisted_server_bytes: 0,
                                     incremental_update_ms: 0,
@@ -573,7 +581,7 @@ async fn main() -> Result<()> {
                             );
 
                             if let Some(ref err_msg) = overflow_err {
-                                println!("  [overflow] long-context-1m exceeded API window on warmup #1: {err_msg}");
+                                println!("  [overflow] {trace_sys} exceeded API window on warmup #1: {err_msg}");
                                 for (idx, case) in cases.iter().enumerate() {
                                     let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
                                     let start_trial = if idx == 0 { 2 } else { 1 };
@@ -589,7 +597,8 @@ async fn main() -> Result<()> {
                                             trace_id: None,
                                         };
                                         let ver = verify_case(&vault_dir, case, &ans);
-                                        out_records.push(make_trace(sys, &llm_model, trial, case, ans, ver, 0.0));
+                                        out_records
+                                            .push(make_trace(&trace_sys, &llm_model, trial, case, ans, ver, 0.0));
                                     }
                                 }
                             } else {
@@ -612,37 +621,41 @@ async fn main() -> Result<()> {
                                         if !checked_warmup2 {
                                             checked_warmup2 = true;
                                             println!(
-                                                "  warmup #2 ({}): prompt={}, cached={} ({:.2}%), completion={}, cost=${:.5}, pass={}",
+                                                "  warmup #2 ({}): prompt={}, cached={} ({:.2}%), completion={}, reasoning={}, cost=${:.5}, pass={}",
                                                 case.id,
                                                 ans.usage.prompt_tokens,
                                                 ans.usage.cached_prompt_tokens,
                                                 hit_pct,
                                                 ans.usage.completion_tokens,
+                                                ans.usage.reasoning_tokens,
                                                 cost,
                                                 ver.verified_pass
                                             );
                                             if ans.usage.prompt_tokens > 200_000 && hit_pct < 75.0 {
-                                                out_records
-                                                    .push(make_trace(sys, &llm_model, trial, case, ans, ver, cost));
+                                                out_records.push(make_trace(
+                                                    &trace_sys, &llm_model, trial, case, ans, ver, cost,
+                                                ));
                                                 write_jsonl(&trace_path, &out_records)?;
                                                 bail!(
-                                                    "aborting long-context-1m after warmup #2: prefix cache hit rate was {:.1}% (<75%), preventing uncached spend spike",
+                                                    "aborting {trace_sys} after warmup #2: prefix cache hit rate was {:.1}% (<75%), preventing uncached spend spike",
                                                     hit_pct
                                                 );
                                             }
                                         } else if (idx + 1) % 8 == 0 || idx + 1 == cases.len() {
                                             println!(
-                                                "  [{}/{}] {}: cached={:.1}%, cost=${:.5}, cum=${:.4}, pass={}",
+                                                "  [{}/{}] {}: cached={:.1}%, reasoning={}, cost=${:.5}, cum=${:.4}, pass={}",
                                                 idx + 1,
                                                 cases.len(),
                                                 case.id,
                                                 hit_pct,
+                                                ans.usage.reasoning_tokens,
                                                 cost,
                                                 budget.spent_usd(),
                                                 ver.verified_pass
                                             );
                                         }
-                                        out_records.push(make_trace(sys, &llm_model, trial, case, ans, ver, cost));
+                                        out_records
+                                            .push(make_trace(&trace_sys, &llm_model, trial, case, ans, ver, cost));
                                     }
                                 }
                             }
@@ -666,7 +679,7 @@ async fn main() -> Result<()> {
                                 None
                             };
                             out_records.push(make_trace(
-                                sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
+                                &trace_sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
                             ));
 
                             let arch_note = if let Some(ref err_msg) = overflow_err {
@@ -684,9 +697,9 @@ async fn main() -> Result<()> {
                                 )
                             };
                             metas.insert(
-                                sys.clone(),
+                                trace_sys.clone(),
                                 SystemMeta {
-                                    system: sys.clone(),
+                                    system: trace_sys.clone(),
                                     model: llm_model.clone(),
                                     persisted_server_bytes: 0,
                                     incremental_update_ms: 0,
@@ -695,9 +708,7 @@ async fn main() -> Result<()> {
                             );
 
                             if let Some(ref err_msg) = overflow_err {
-                                println!(
-                                    "  [overflow] Full-vault long-context exceeded API window on probe: {err_msg}"
-                                );
+                                println!("  [overflow] Full-vault {trace_sys} exceeded API window on probe: {err_msg}");
                                 for (idx, case) in cases.iter().enumerate() {
                                     let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
                                     let start_trial = if idx == 0 { 2 } else { 1 };
@@ -713,7 +724,8 @@ async fn main() -> Result<()> {
                                             trace_id: None,
                                         };
                                         let ver = verify_case(&vault_dir, case, &ans);
-                                        out_records.push(make_trace(sys, &llm_model, trial, case, ans, ver, 0.0));
+                                        out_records
+                                            .push(make_trace(&trace_sys, &llm_model, trial, case, ans, ver, 0.0));
                                     }
                                 }
                             } else {
@@ -727,7 +739,7 @@ async fn main() -> Result<()> {
                                         let llm_c = llm.clone();
                                         let vault_c = vault_dir.clone();
                                         let case_c = case.clone();
-                                        let sys_c = sys.clone();
+                                        let sys_c = trace_sys.clone();
                                         let model_c = llm_model.clone();
                                         join_set.spawn(async move {
                                             let _permit = sem_c.acquire_owned().await?;
@@ -746,16 +758,16 @@ async fn main() -> Result<()> {
                             let corpus = Arc::new(corpus);
                             let included_paths = Arc::new(included_paths);
                             println!(
-                                "  long-context-128k packed {}/{} newest files ({} KiB, ~{} est tokens); warming prefix cache on case 1...",
+                                "  {trace_sys} packed {}/{} newest files ({} KiB, ~{} est tokens); warming prefix cache on case 1...",
                                 included_count,
                                 docs.len(),
                                 corpus.len() / 1024,
                                 est_tokens
                             );
                             metas.insert(
-                                sys.clone(),
+                                trace_sys.clone(),
                                 SystemMeta {
-                                    system: sys.clone(),
+                                    system: trace_sys.clone(),
                                     model: llm_model.clone(),
                                     persisted_server_bytes: 0,
                                     incremental_update_ms: 0,
@@ -780,20 +792,19 @@ async fn main() -> Result<()> {
                                 None
                             };
                             println!(
-                                "  warmup probe: prompt_tokens={}, cached_tokens={}, completion_tokens={}, cost=${:.5}",
+                                "  warmup probe: prompt_tokens={}, cached_tokens={}, completion_tokens={}, reasoning_tokens={}, cost=${:.5}",
                                 first_ans.usage.prompt_tokens,
                                 first_ans.usage.cached_prompt_tokens,
                                 first_ans.usage.completion_tokens,
+                                first_ans.usage.reasoning_tokens,
                                 first_cost
                             );
                             out_records.push(make_trace(
-                                sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
+                                &trace_sys, &llm_model, 1, first_case, first_ans, first_ver, first_cost,
                             ));
 
                             if let Some(ref err_msg) = overflow_err {
-                                println!(
-                                    "  [overflow] long-context-128k exceeded API window on warmup probe: {err_msg}"
-                                );
+                                println!("  [overflow] {trace_sys} exceeded API window on warmup probe: {err_msg}");
                                 for (idx, case) in cases.iter().enumerate() {
                                     let trials = if case.reliability_slice { pass_k.max(1) } else { 1 };
                                     let start_trial = if idx == 0 { 2 } else { 1 };
@@ -809,7 +820,8 @@ async fn main() -> Result<()> {
                                             trace_id: None,
                                         };
                                         let ver = verify_case(&vault_dir, case, &ans);
-                                        out_records.push(make_trace(sys, &llm_model, trial, case, ans, ver, 0.0));
+                                        out_records
+                                            .push(make_trace(&trace_sys, &llm_model, trial, case, ans, ver, 0.0));
                                     }
                                 }
                             } else {
@@ -824,7 +836,7 @@ async fn main() -> Result<()> {
                                         let llm_c = llm.clone();
                                         let vault_c = vault_dir.clone();
                                         let case_c = case.clone();
-                                        let sys_c = sys.clone();
+                                        let sys_c = trace_sys.clone();
                                         let model_c = llm_model.clone();
                                         join_set.spawn(async move {
                                             let _permit = sem_c.acquire_owned().await?;
@@ -1227,6 +1239,21 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn validate_system_suffix(suffix: &str) -> Result<()> {
+    if suffix.is_empty() {
+        return Ok(());
+    }
+    if suffix.len() > 32
+        || suffix.contains("..")
+        || !suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        bail!("invalid --system-suffix '{suffix}': must be <=32 chars of [A-Za-z0-9._-] without '..'");
+    }
+    Ok(())
 }
 
 fn ensure_vault_dir_exists(dataset_dir: &Path, vault_dir: &Path) -> Result<()> {

@@ -100,7 +100,7 @@ pub struct Citation {
 }
 
 /// Token usage reported for a single query turn (or sum across multi-step turns).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenUsage {
     #[serde(default)]
     pub prompt_tokens: u64,
@@ -108,6 +108,10 @@ pub struct TokenUsage {
     pub cached_prompt_tokens: u64,
     #[serde(default)]
     pub completion_tokens: u64,
+    /// Chain-of-thought reasoning tokens (subset of `completion_tokens` on DeepSeek/OpenAI thinking models;
+    /// defaults to `0` for non-thinking models and legacy pre-v0.4 immutable traces).
+    #[serde(default)]
+    pub reasoning_tokens: u64,
 }
 
 impl TokenUsage {
@@ -115,6 +119,7 @@ impl TokenUsage {
         self.prompt_tokens = self.prompt_tokens.saturating_add(other.prompt_tokens);
         self.cached_prompt_tokens = self.cached_prompt_tokens.saturating_add(other.cached_prompt_tokens);
         self.completion_tokens = self.completion_tokens.saturating_add(other.completion_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
     }
 }
 
