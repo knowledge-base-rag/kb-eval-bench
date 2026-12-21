@@ -1,5 +1,7 @@
 # `kb-eval-bench` Published Benchmark Results (`v0.3.0` + Reasoning-Token Track `v1` + Public PDF/DOCX Track `v1`; Immutable `v0.1.0` & Open Baseline Traces)
 
+[English](RESULTS.md) · [简体中文](RESULTS.zh-CN.md)
+
 > **Radical Transparency & Fairness Principle:** Every number below comes directly from raw, unedited JSONL traces checked into [`results/obsidian_help_v1/traces/`](results/obsidian_help_v1/traces/) (`v0.3.0`, external real-world `6,557`-note corpus), [`results/scale_v2/traces/`](results/scale_v2/traces/) (`1,240`-note synthetic diagnostic track), [`results/reasoning_track_v1/traces/`](results/reasoning_track_v1/traces/) (`scale_kb_v2` Reasoning-Token & Predictable-Cost Track on `deepseek-reasoner`), [`results/pdf_docx_v1/traces/`](results/pdf_docx_v1/traces/) (Public Digital PDF & DOCX Verification Track, `15` binary files / `22` cases), and [`results/traces/`](results/traces/) (`v0.1.0`, `83`-note synthetic diagnostic track — preserved 100% immutable), machine-aggregated into their respective `summary.json` files. We benchmark against single-shot RAG (`bm25-fixed`, `hybrid-open`), **equal-compute open agentic RAG** (`agentic-open`), **honest 1M-window & 128K-capped long-context** (`long-context-1m`, `long-context-128k`), and **reasoning-model tracks** (`long-context-1m-reasoner`, `long-context-128k-reasoner`, `kb-rag-reasoner`), never overclaim `p > 0.05` differences, and explicitly highlight every axis where baselines tie or beat `kb-rag`.
 
 ---
