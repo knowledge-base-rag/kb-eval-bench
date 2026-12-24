@@ -16,7 +16,7 @@
 - **覆盖不可答陷阱与真实大规模知识库：** 每套题库均包含约 `25%` 的伪前提不可答陷阱题，并横跨三个规模层级——从 `83` 篇笔记、`1,240` 篇合成笔记（`585K` token），一直测到真实的 `6,557` 篇 Obsidian 官方文档库（`12.0M` token，达 1M 上下文窗口的 `11.44×`）。
 - **公平可比的开源基线：** 所有开源基线均使用完全相同的模型（`deepseek-chat`，`temp = 0.0`）运行——包括整库 1M 长上下文、按最近更新时间截断的 128K 长上下文、单轮分块 RAG（`bm25-fixed`、`hybrid-open`）以及同等计算预算的多步代理基线（`agentic-open`）。全部原始轨迹公开可查，每一项权衡取舍均如实披露。
 
-> **严格开源与零闭源边界（`MIT OR Apache-2.0`，`v0.3.0`）：** 本仓库**仅**包含中立的开源核验器代码（`crates/kb-eval-verifier`）、公平开源基线、通用黑盒 HTTP/MCP 适配器（`configs/*.example.json`）、合成诊断数据集（`datasets/personal_kb_v1` [不可变 `v0.1.0`]、`datasets/scale_kb_v2`、`datasets/pdf_docx_v1`）以及锁定版本的公开真实语料 `datasets/obsidian_help_v1`。仓库中不含任何闭源服务端/编排器代码，也不含任何私有用户数据。
+> **严格开源与零闭源边界（`MIT OR Apache-2.0`，`v0.4.0`）：** 本仓库**仅**包含中立的开源核验器代码（`crates/kb-eval-verifier`）、公平开源基线、通用黑盒 HTTP/MCP 适配器（`configs/*.example.json`）、合成诊断数据集（`datasets/personal_kb_v1` [不可变 `v0.1.0`]、`datasets/scale_kb_v2`、`datasets/pdf_docx_v1`）以及锁定版本的公开真实语料 `datasets/obsidian_help_v1`。仓库中不含任何闭源服务端/编排器代码，也不含任何私有用户数据。
 
 ---
 
