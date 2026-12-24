@@ -4,6 +4,20 @@ All notable changes to `kb-eval-bench` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-22
+
+### Added
+
+- **Refreshed `kb-rag` `v0.12.0` Track (`#9`):** Updated black-box `kb-rag` results on `obsidian_help_v1` (`6,557` notes) and `scale_kb_v2` (`1,240` notes) while keeping all `v0.1.0` and `v0.3.0` open baseline traces byte-immutable.
+- **Reasoning-Token & Predictable-Cost Track (`#11`):** Added `results/reasoning_track_v1/` comparing `kb-rag-reasoner`, `long-context-1m-reasoner`, and `long-context-128k-reasoner` on `deepseek-reasoner` alongside non-thinking `kb-rag`, with exact reasoning tokens, dual rate cards, tail cost ceilings, and paired bootstrap `p`-values.
+- **Public Digital PDF & DOCX Verification Track (`pdf_docx_v1`) + Keyless Loopback Ollama Support (`#12`):** Added deterministic pure-Rust `generate-pdf-docx-v1` (`15` binary files, `22` cases + `8`-case `pass^3` slice) and native zero-cloud loopback Ollama/LM Studio/vLLM support (`--max-budget-usd 0`, `$0.00` endpoint-aware cost accounting).
+- **Dedicated Simplified Chinese Documentation (`#13`):** Added `README.zh-CN.md` and `RESULTS.zh-CN.md` with language switcher links.
+
+### Changed
+
+- **Dependencies (`#10`):** Bumped `zip` `9.9.0` → `9.10.0`.
+- **Workspace Version Parity:** Aligned workspace crate versions (`kb-eval-bench`, `kb-eval-verifier`) and lockfile to `0.4.0`.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
