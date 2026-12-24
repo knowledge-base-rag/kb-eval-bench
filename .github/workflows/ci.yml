@@ -68,16 +68,27 @@ jobs:
                       echo "PR files API query failed; failing open."
                       exit 0
                   fi
-                  file_count=$(jq '[.[][]] | length' <<< "$pr_json")
+                  if ! file_count=$(jq -er 'if all(.[]; type == "array") then [.[][]] | length else error("unexpected payload") end' <<< "$pr_json"); then
+                      echo "code=true" >> "$GITHUB_OUTPUT"
+                      echo "Unexpected PR files API payload; failing open."
+                      exit 0
+                  fi
                   if [ "$file_count" -eq 0 ] || [ "$file_count" -ge 3000 ]; then
                       echo "code=true" >> "$GITHUB_OUTPUT"
                       echo "PR #${PR_NUM} returned ${file_count} file(s); failing open."
                       exit 0
                   fi
+                  if ! changed_files=$(jq -er '[.[][] | (.filename | strings), (.previous_filename // empty | strings)] | .[]' <<< "$pr_json"); then
+                      echo "code=true" >> "$GITHUB_OUTPUT"
+                      echo "Failed to extract PR filenames; failing open."
+                      exit 0
+                  fi
                   code=false
+                  seen=0
                   while IFS= read -r raw || [ -n "$raw" ]; do
                       p="${raw%$'\r'}"
                       [ -z "$p" ] && continue
+                      seen=$((seen + 1))
                       case "$p" in
                           docs/*)
                               ;;
@@ -92,14 +103,17 @@ jobs:
                               break
                               ;;
                       esac
-                  done < <(jq -r '[.[][] | .filename, (.previous_filename // empty)] | .[]' <<< "$pr_json")
+                  done <<< "$changed_files"
+                  if [ "$seen" -eq 0 ]; then
+                      code=true
+                  fi
                   echo "code=${code}" >> "$GITHUB_OUTPUT"
-                  echo "PR #${PR_NUM}: ${file_count} file(s) inspected -> code=${code}"
+                  echo "PR #${PR_NUM}: ${file_count} file(s) inspected (${seen} path(s)) -> code=${code}"
 
     check-ubuntu:
         name: Check (ubuntu-latest)
         needs: changes
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
         runs-on: ubuntu-latest
         timeout-minutes: 20
         steps:
@@ -132,7 +146,7 @@ jobs:
     check-windows:
         name: Check (windows-latest)
         needs: changes
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
         runs-on: windows-latest
         timeout-minutes: 20
         steps:
@@ -165,7 +179,7 @@ jobs:
     deny:
         name: Supply Chain (cargo-deny)
         needs: changes
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
         runs-on: ubuntu-latest
         timeout-minutes: 10
         steps:
